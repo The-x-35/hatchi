@@ -21,9 +21,13 @@ enum PetPhase {
   transferredAway,
 }
 
-/// Orchestrates the on-chain pet: wallet txs (init/delegate/session/hatch/
-/// transfer) and session-key txs (feed/play/rest/evolve/commit), plus
-/// polling the live ER state.
+/// Orchestrates the on-chain pet.
+///
+/// Signing rules (IMPORTANT): the wallet signs ONLY base-layer transactions
+/// (mint, session repair, transfer) — wallets cannot simulate Ephemeral
+/// Rollup blockhashes and stall/mislabel such sign requests. Everything on
+/// the ER (hatch, feed/play/rest, evolve, commit, undelegate) is signed by
+/// the session key — instant, gasless, promptless.
 class PetService extends ChangeNotifier {
   PetService(this.wallet, this.session)
       : chain = HatchiChainClient(HatchiEndpoints(
@@ -98,10 +102,10 @@ class PetService extends ChangeNotifier {
     pet = found;
     if (found == null) {
       phase = PetPhase.connectedNoPet;
-    } else if (found.stage == PetStage.egg) {
-      phase = found.vrfPending ? PetPhase.hatching : PetPhase.egg;
     } else if (found.owner != owner) {
       phase = PetPhase.transferredAway;
+    } else if (found.stage == PetStage.egg) {
+      phase = found.vrfPending ? PetPhase.hatching : PetPhase.egg;
     } else {
       phase = PetPhase.alive;
     }
@@ -109,87 +113,52 @@ class PetService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// One wallet approval: initialize_pet + delegate_pet on base layer, then
-  /// a second approval authorizes the session key on the ER.
+  /// ONE wallet approval, one base-layer tx: create the pet, authorize the
+  /// session key, and delegate to the ER.
   Future<void> createPet() => _guard(() async {
         phase = PetPhase.creating;
         notifyListeners();
         final owner = wallet.publicKey!;
-        final sig = await _walletSignAndSend(
-          chain.baseRpc,
-          [
-            await HatchiProgram.initializePet(payer: owner, owner: owner),
-            await HatchiProgram.delegatePet(
-              payer: owner,
-              owner: owner,
-              validator:
-                  Ed25519HDPublicKey.fromBase58(AppConfig.erValidator),
-            ),
-          ],
-        );
+        final address = await HatchiProgram.petPda(owner);
+        final expiryTs = _sessionExpiryTs();
+        final keypair = await session.rotate(expiryTs);
+        final sig = await _walletSignAndSend(chain.baseRpc, [
+          await HatchiProgram.initializePet(payer: owner, owner: owner),
+          HatchiProgram.createSession(
+            owner: owner,
+            pet: address,
+            sessionKey: keypair.publicKey,
+            expiryTs: expiryTs,
+          ),
+          await HatchiProgram.delegatePet(
+            payer: owner,
+            owner: owner,
+            validator: Ed25519HDPublicKey.fromBase58(AppConfig.erValidator),
+          ),
+        ]);
         await chain.confirm(chain.baseRpc, sig);
         lastBaseSig = sig;
         await Future<void>.delayed(const Duration(seconds: 3));
-        await _authorizeSession();
         await locatePet();
       });
 
-  /// Wallet-signed session authorization on the ER (gasless).
-  Future<void> _authorizeSession() async {
-    final owner = wallet.publicKey!;
-    final address = petAddress ?? await HatchiProgram.petPda(owner);
-    final expiry = DateTime.now().add(AppConfig.sessionDuration);
-    final keypair = await session.rotate(
-      expiry.millisecondsSinceEpoch ~/ 1000,
-    );
-    final sig = await _walletSignAndSend(
-      chain.erRpc,
-      [
-        HatchiProgram.createSession(
-          owner: owner,
-          pet: address,
-          sessionKey: keypair.publicKey,
-          expiryTs: expiry.millisecondsSinceEpoch ~/ 1000,
-        ),
-      ],
-      skipPreflight: true,
-    );
-    await chain.confirm(chain.erRpc, sig);
-    lastErSig = sig;
-  }
-
-  /// Session keypair valid AND matching the on-chain authorization; if not,
-  /// re-authorize (one wallet sheet) so gasless taps always work.
-  Future<Ed25519HDKeyPair> _ensureSession() async {
-    final keypair = session.keypair;
-    final onChain = pet?.sessionKey.toBase58();
-    if (keypair == null ||
-        !session.isLikelyValid ||
-        onChain != keypair.publicKey.toBase58()) {
-      await _authorizeSession();
-    }
-    return session.keypair!;
-  }
-
-  /// Re-authorize a session (e.g. after expiry or on a new device).
-  Future<void> renewSession() => _guard(_authorizeSession);
-
-  /// The money shot: wallet-signed VRF request, then poll for the oracle
-  /// callback that births the creature.
+  /// Tap-to-hatch: session-signed VRF request on the ER (no wallet prompt),
+  /// then poll for the oracle callback that births the creature.
   Future<void> requestHatch() => _guard(() async {
         phase = PetPhase.hatching;
         notifyListeners();
-        final owner = wallet.publicKey!;
-        final sig = await _walletSignAndSend(
+        final keypair = await _ensureSession();
+        final sig = await chain.signAndSend(
           chain.erRpc,
           [
             await HatchiProgram.requestRoll(
               'request_hatch',
-              payer: owner,
+              payer: keypair.publicKey,
               pet: petAddress!,
               clientSeed: Random().nextInt(256),
             ),
           ],
+          [keypair],
           skipPreflight: true,
         );
         await chain.confirm(chain.erRpc, sig);
@@ -244,33 +213,17 @@ class PetService extends ChangeNotifier {
         showEvolveReveal = true;
       });
 
-  /// Wallet-signed ownership transfer on the ER, then a session-signed
-  /// commit so the new owner is settled on base layer.
+  /// Transfer: settle the pet to base layer (session/throwaway-signed, no
+  /// wallet), then a normal base-layer wallet signature reassigns ownership.
   Future<void> transferPet(Ed25519HDPublicKey newOwner) => _guard(() async {
         final owner = wallet.publicKey!;
-        final sig = await _walletSignAndSend(
-          chain.erRpc,
-          [
-            HatchiProgram.transferPet(
-                owner: owner, pet: petAddress!, newOwner: newOwner),
-          ],
-          skipPreflight: true,
-        );
-        await chain.confirm(chain.erRpc, sig);
-        lastErSig = sig;
-        final keypair = session.keypair;
-        if (keypair != null) {
-          final commitSig = await chain.signAndSend(
-            chain.erRpc,
-            [
-              HatchiProgram.commitOrUndelegate('commit_pet',
-                  payer: keypair.publicKey, pet: petAddress!),
-            ],
-            [keypair],
-            skipPreflight: true,
-          );
-          await chain.confirm(chain.erRpc, commitSig);
-        }
+        await _undelegateAndSettle();
+        final sig = await _walletSignAndSend(chain.baseRpc, [
+          HatchiProgram.transferPet(
+              owner: owner, pet: petAddress!, newOwner: newOwner),
+        ]);
+        await chain.confirm(chain.baseRpc, sig);
+        lastBaseSig = sig;
         phase = PetPhase.transferredAway;
         await _refresh();
       });
@@ -287,6 +240,11 @@ class PetService extends ChangeNotifier {
 
   Future<void> commitPet() => _sessionIntent('commit_pet');
   Future<void> undelegatePet() => _sessionIntent('undelegate_pet');
+
+  /// Re-authorize the session key (one base-layer wallet approval).
+  Future<void> renewSession() => _guard(_repairSession);
+
+  // ── internals ──────────────────────────────────────────────────────────
 
   Future<void> _sessionIntent(String which) => _guard(() async {
         final keypair = await _ensureSession();
@@ -307,26 +265,111 @@ class PetService extends ChangeNotifier {
         await _refresh();
       });
 
-  // ── internals ──────────────────────────────────────────────────────────
+  /// Session keypair valid AND matching the on-chain authorization; repair
+  /// via base layer otherwise.
+  Future<Ed25519HDKeyPair> _ensureSession() async {
+    final keypair = session.keypair;
+    final onChain = pet?.sessionKey.toBase58();
+    if (keypair != null &&
+        session.isLikelyValid &&
+        onChain == keypair.publicKey.toBase58()) {
+      return keypair;
+    }
+    await _repairSession();
+    return session.keypair!;
+  }
+
+  /// Session repair without any ER wallet-signing:
+  ///   1. undelegate on the ER (needs no authority; a throwaway key pays the
+  ///      zero fee) so the pet settles back to base layer,
+  ///   2. one base-layer wallet tx: create_session (+ re-delegate when this
+  ///      wallet is the pet's original creator).
+  Future<void> _repairSession() async {
+    final owner = wallet.publicKey!;
+    debugPrint('hatchi: repairing session (undelegate → base setup)…');
+    await _undelegateAndSettle();
+    final expiryTs = _sessionExpiryTs();
+    final keypair = await session.rotate(expiryTs);
+    final derived = await HatchiProgram.petPda(owner);
+    final sig = await _walletSignAndSend(chain.baseRpc, [
+      HatchiProgram.createSession(
+        owner: owner,
+        pet: petAddress!,
+        sessionKey: keypair.publicKey,
+        expiryTs: expiryTs,
+      ),
+      // Received pets (address keyed to the original owner) stay on base.
+      if (derived == petAddress)
+        await HatchiProgram.delegatePet(
+          payer: owner,
+          owner: owner,
+          validator: Ed25519HDPublicKey.fromBase58(AppConfig.erValidator),
+        ),
+    ]);
+    await chain.confirm(chain.baseRpc, sig);
+    lastBaseSig = sig;
+    await Future<void>.delayed(const Duration(seconds: 3));
+    await _refresh();
+  }
+
+  Future<void> _undelegateAndSettle() async {
+    try {
+      final status = await chain.delegationStatus(petAddress!);
+      isDelegated = status['isDelegated'] == true;
+    } on Exception {
+      // keep last known value
+    }
+    if (!isDelegated) return;
+    final payer = session.keypair ?? await Ed25519HDKeyPair.random();
+    final sig = await chain.signAndSend(
+      chain.erRpc,
+      [
+        HatchiProgram.commitOrUndelegate('undelegate_pet',
+            payer: payer.publicKey, pet: petAddress!),
+      ],
+      [payer],
+      skipPreflight: true,
+    );
+    await chain.confirm(chain.erRpc, sig);
+    lastErSig = sig;
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      final baseOwner = await chain.baseOwnerOf(petAddress!);
+      if (baseOwner == KnownPrograms.hatchi) {
+        isDelegated = false;
+        return;
+      }
+    }
+    throw Exception('Undelegation did not settle on base layer in time');
+  }
+
+  int _sessionExpiryTs() =>
+      DateTime.now().add(AppConfig.sessionDuration).millisecondsSinceEpoch ~/
+      1000;
 
   Future<String> _walletSignAndSend(
     RpcClient rpc,
     List<Instruction> instructions, {
     bool skipPreflight = false,
   }) async {
-    final blockhash = await rpc.getLatestBlockhash(
-      commitment: Commitment.confirmed,
-    );
+    debugPrint('hatchi: fetching blockhash…');
+    final blockhash = await rpc
+        .getLatestBlockhash(commitment: Commitment.confirmed)
+        .timeout(const Duration(seconds: 12));
+    debugPrint('hatchi: blockhash ok — opening wallet for signature…');
     final compiled = Message(instructions: instructions).compile(
       recentBlockhash: blockhash.value.blockhash,
       feePayer: wallet.publicKey!,
     );
     final signed = await wallet.signTransaction(compiled);
-    return rpc.sendTransaction(
+    debugPrint('hatchi: signed — submitting…');
+    final sig = await rpc.sendTransaction(
       signed.encode(),
       skipPreflight: skipPreflight,
       preflightCommitment: Commitment.confirmed,
     );
+    debugPrint('hatchi: submitted $sig');
+    return sig;
   }
 
   Future<Pet?> _fetchFromBestSource(Ed25519HDPublicKey address) async {

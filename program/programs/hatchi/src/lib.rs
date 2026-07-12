@@ -167,17 +167,15 @@ pub mod hatchi {
         Ok(())
     }
 
-    /// Request the VRF hatch roll. Owner-signed (the reveal is wallet-level).
-    /// Runs on the ER against the delegated oracle queue.
+    /// Request the VRF hatch roll. Owner- or session-signed: the wallet
+    /// authorizes the session key at mint (base layer), so the tap-to-hatch
+    /// runs on the ER with no wallet prompt (wallets can't simulate ER
+    /// blockhashes and stall on such sign requests).
     pub fn request_hatch(ctx: Context<RequestRoll>, client_seed: u8) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         {
             let pet = &mut ctx.accounts.pet;
-            require_keys_eq!(
-                ctx.accounts.payer.key(),
-                pet.owner,
-                HatchiError::NotPetOwner
-            );
+            pet.assert_authority(&ctx.accounts.payer.key(), now)?;
             require!(pet.stage == STAGE_EGG, HatchiError::AlreadyHatched);
             require!(!pet.vrf_pending, HatchiError::RollAlreadyPending);
             pet.vrf_pending = true;

@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:solana/encoder.dart';
 import 'package:solana/solana.dart';
@@ -39,7 +39,7 @@ class WalletService {
         identityUri: _identityUri,
         iconUri: _iconUri,
         identityName: _identityName,
-        cluster: 'devnet',
+        cluster: _chain,
       ),
     );
     if (result == null) {
@@ -82,7 +82,7 @@ class WalletService {
         identityUri: _identityUri,
         iconUri: _iconUri,
         identityName: _identityName,
-        cluster: 'devnet',
+        cluster: _chain,
       );
       if (auth != null) _authToken = auth.authToken;
       return client.signTransactions(
@@ -99,12 +99,15 @@ class WalletService {
   /// fire-then-start ordering, always closing the scenario.
   Future<T?> _withScenario<T>(
       Future<T> Function(MobileWalletAdapterClient client) action) async {
+    debugPrint('hatchi: creating MWA scenario…');
     final scenario = await LocalAssociationScenario.create();
     // Fire-and-forget: launches the wallet. Awaiting this before start()
     // deadlocks — start() is what boots the association server.
     unawaited(scenario.startActivityForResult(null));
+    debugPrint('hatchi: wallet intent fired, starting association…');
     try {
       final client = await scenario.start();
+      debugPrint('hatchi: association up — requesting authorization…');
       return await action(client);
     } finally {
       await scenario.close();
@@ -119,4 +122,9 @@ class WalletService {
   ));
   static final _iconUri = Uri.parse('favicon.ico');
   static const _identityName = 'Hatchi';
+
+  // MWA 2.0 chain identifier. Older wallets accept legacy 'devnet' in this
+  // field; the Seeker wallet ignores the legacy value and defaults to
+  // mainnet, but honors the 2.0-style chain id.
+  static const _chain = 'devnet';
 }

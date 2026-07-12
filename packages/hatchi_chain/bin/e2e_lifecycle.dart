@@ -47,46 +47,35 @@ Future<void> main(List<String> args) async {
   print('session : ${session.publicKey.toBase58()} (0 SOL)');
   print('pet     : ${pet.toBase58()}');
 
-  // ── 1. base: initialize + delegate ─────────────────────────────────────
-  print('\n[1] initialize_pet + delegate_pet → base…');
+  // ── 1. base: initialize + create_session + delegate in ONE tx ──────────
+  // (mirrors the app: the wallet only ever signs base-layer transactions)
+  print('\n[1] initialize_pet + create_session + delegate_pet → base…');
+  final expiry =
+      DateTime.now().add(const Duration(hours: 6)).millisecondsSinceEpoch ~/
+          1000;
   final baseSig = await client.signAndSend(
     client.baseRpc,
     [
       await HatchiProgram.initializePet(
           payer: payer.publicKey, owner: owner.publicKey),
+      HatchiProgram.createSession(
+        owner: owner.publicKey,
+        pet: pet,
+        sessionKey: session.publicKey,
+        expiryTs: expiry,
+      ),
       await HatchiProgram.delegatePet(
         payer: payer.publicKey,
         owner: owner.publicKey,
         validator: Ed25519HDPublicKey.fromBase58(endpoints.erValidator),
       ),
     ],
-    [payer],
+    [payer, owner],
   );
   await client.confirm(client.baseRpc, baseSig);
   print('  ✔ $baseSig');
   await Future<void>.delayed(const Duration(seconds: 3));
   print('  delegation: ${await client.delegationStatus(pet)}');
-
-  // ── 2. ER: create_session (wallet-signed, gasless) ─────────────────────
-  print('\n[2] create_session → ER…');
-  final expiry =
-      DateTime.now().add(const Duration(hours: 6)).millisecondsSinceEpoch ~/
-          1000;
-  final sessSig = await client.signAndSend(
-    client.erRpc,
-    [
-      HatchiProgram.createSession(
-        owner: owner.publicKey,
-        pet: pet,
-        sessionKey: session.publicKey,
-        expiryTs: expiry,
-      )
-    ],
-    [owner],
-    skipPreflight: true,
-  );
-  await client.confirm(client.erRpc, sessSig);
-  print('  ✔ $sessSig');
 
   // ── 3. ER: request_hatch → wait for the VRF oracle callback ───────────
   print('\n[3] request_hatch (VRF) → ER…');
@@ -95,12 +84,12 @@ Future<void> main(List<String> args) async {
     [
       await HatchiProgram.requestRoll(
         'request_hatch',
-        payer: owner.publicKey,
+        payer: session.publicKey, // session-signed — no wallet involved
         pet: pet,
         clientSeed: Random().nextInt(256),
       )
     ],
-    [owner],
+    [session],
     skipPreflight: true,
   );
   await client.confirm(client.erRpc, hatchSig);
@@ -159,32 +148,39 @@ Future<void> main(List<String> args) async {
     print('\n[5] --fast: skipping evolution gate');
   }
 
-  // ── 6. ER: transfer, commit, undelegate ────────────────────────────────
-  print('\n[6] transfer_pet → commit → undelegate…');
-  final newOwner = await Ed25519HDKeyPair.random();
-  final transferSig = await client.signAndSend(
-    client.erRpc,
-    [
-      HatchiProgram.transferPet(
-          owner: owner.publicKey, pet: pet, newOwner: newOwner.publicKey)
-    ],
-    [owner],
-    skipPreflight: true,
-  );
-  await client.confirm(client.erRpc, transferSig);
-  print('  ✔ transferred to ${newOwner.publicKey.toBase58()}');
-
+  // ── 6. undelegate (throwaway payer, gasless) → transfer on base ─────────
+  print('\n[6] undelegate → settle → transfer_pet on base…');
+  final throwaway = await Ed25519HDKeyPair.random();
   final undelegateSig = await client.signAndSend(
     client.erRpc,
     [
       HatchiProgram.commitOrUndelegate('undelegate_pet',
-          payer: newOwner.publicKey, pet: pet)
+          payer: throwaway.publicKey, pet: pet)
     ],
-    [newOwner],
+    [throwaway],
     skipPreflight: true,
   );
   await client.confirm(client.erRpc, undelegateSig);
-  print('  ✔ undelegate tx: $undelegateSig');
+  print('  ✔ undelegate tx: $undelegateSig (payer was a 0-SOL throwaway key)');
+
+  var settled = false;
+  for (var i = 0; i < 20 && !settled; i++) {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    settled = await client.baseOwnerOf(pet) == KnownPrograms.hatchi;
+  }
+  if (!settled) throw Exception('undelegation did not settle');
+
+  final newOwner = await Ed25519HDKeyPair.random();
+  final transferSig = await client.signAndSend(
+    client.baseRpc,
+    [
+      HatchiProgram.transferPet(
+          owner: owner.publicKey, pet: pet, newOwner: newOwner.publicKey)
+    ],
+    [payer, owner], // payer covers the base fee; owner authorizes
+  );
+  await client.confirm(client.baseRpc, transferSig);
+  print('  ✔ transferred (base layer) to ${newOwner.publicKey.toBase58()}');
 
   print('\n[7] verifying settlement on base layer…');
   Pet? basePet;
