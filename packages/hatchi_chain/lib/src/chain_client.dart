@@ -1,0 +1,114 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+import 'package:solana/dto.dart' hide Instruction;
+import 'package:solana/encoder.dart';
+import 'package:solana/solana.dart';
+
+import 'endpoints.dart';
+import 'hatchi_program.dart';
+
+/// Dual-connection client: base layer for init/delegate, ER for actions.
+class HatchiChainClient {
+  HatchiChainClient(this.endpoints)
+      : baseRpc = RpcClient(endpoints.baseRpc),
+        erRpc = RpcClient(endpoints.erRpc);
+
+  final HatchiEndpoints endpoints;
+  final RpcClient baseRpc;
+  final RpcClient erRpc;
+
+  /// Compile, sign (fee payer = signers.first), and send a transaction.
+  /// ER transactions use skipPreflight per MagicBlock guidance.
+  Future<String> signAndSend(
+    RpcClient rpc,
+    List<Instruction> instructions,
+    List<Ed25519HDKeyPair> signers, {
+    bool skipPreflight = false,
+  }) async {
+    final blockhash = await rpc.getLatestBlockhash(
+      commitment: Commitment.confirmed,
+    );
+    final compiled = Message(instructions: instructions).compile(
+      recentBlockhash: blockhash.value.blockhash,
+      feePayer: signers.first.publicKey,
+    );
+    final signatures = await Future.wait(
+      signers.map((s) => s.sign(compiled.toByteArray())),
+    );
+    final tx = SignedTx(compiledMessage: compiled, signatures: signatures);
+    return rpc.sendTransaction(
+      tx.encode(),
+      skipPreflight: skipPreflight,
+      preflightCommitment: Commitment.confirmed,
+    );
+  }
+
+  /// Poll until a signature reaches `confirmed` on the given RPC.
+  Future<void> confirm(RpcClient rpc, String signature,
+      {Duration timeout = const Duration(seconds: 30)}) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      final statuses = await rpc.getSignatureStatuses([signature]);
+      final st = statuses.value.first;
+      if (st != null) {
+        if (st.err != null) {
+          throw Exception('Transaction $signature failed: ${st.err}');
+        }
+        if (st.confirmationStatus == Commitment.confirmed ||
+            st.confirmationStatus == Commitment.finalized) {
+          return;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+    throw Exception('Timed out confirming $signature');
+  }
+
+  /// Fetch and decode the pet account from the given RPC (base or ER).
+  Future<Pet?> fetchPet(RpcClient rpc, Ed25519HDPublicKey petAddress) async {
+    final info = await rpc.getAccountInfo(
+      petAddress.toBase58(),
+      commitment: Commitment.confirmed,
+      encoding: Encoding.base64,
+    );
+    final value = info.value;
+    if (value == null) return null;
+    final data = value.data;
+    if (data is! BinaryAccountData) return null;
+    return Pet.fromAccountData(Uint8List.fromList(data.data));
+  }
+
+  /// Base-layer owner of an account (delegated accounts are owned by the
+  /// delegation program).
+  Future<String?> baseOwnerOf(Ed25519HDPublicKey address) async {
+    final info = await baseRpc.getAccountInfo(
+      address.toBase58(),
+      commitment: Commitment.confirmed,
+      encoding: Encoding.base64,
+    );
+    return info.value?.owner;
+  }
+
+  /// MagicBlock router getDelegationStatus — tells whether an account is
+  /// delegated and which ER validator (fqdn) hosts it.
+  Future<Map<String, dynamic>> delegationStatus(
+      Ed25519HDPublicKey address) async {
+    final response = await http.post(
+      Uri.parse(endpoints.routerRpc),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'getDelegationStatus',
+        'params': [address.toBase58()],
+      }),
+    );
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    if (body['error'] != null) {
+      throw Exception('getDelegationStatus error: ${body['error']}');
+    }
+    return (body['result'] as Map<String, dynamic>?) ?? {};
+  }
+}

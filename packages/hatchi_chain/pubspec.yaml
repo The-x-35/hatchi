@@ -1,0 +1,12 @@
+name: hatchi_chain
+description: Pure-Dart chain layer for Hatchi — hand-built Anchor instructions, base-layer + Ephemeral Rollup clients. Shared by the Flutter app and CLI scripts.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  solana: ^0.32.0
+  crypto: ^3.0.3
+  http: ^1.2.0
