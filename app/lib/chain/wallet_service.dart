@@ -31,26 +31,17 @@ class WalletService {
   }
 
   Future<Ed25519HDPublicKey> connect() async {
-    final result = await _withScenario((client) async {
-      if (_authToken != null) {
-        try {
-          return await client.reauthorize(
-            identityUri: _identityUri,
-            iconUri: _iconUri,
-            identityName: _identityName,
-            authToken: _authToken!,
-          );
-        } on Exception {
-          // Token expired/revoked — fall through to a fresh authorize.
-        }
-      }
-      return client.authorize(
+    // Always a full authorize with an explicit devnet cluster — legacy
+    // reauthorize has no cluster field and reads as mainnet on MWA 2.0
+    // wallets (see signTransaction).
+    final result = await _withScenario(
+      (client) => client.authorize(
         identityUri: _identityUri,
         iconUri: _iconUri,
         identityName: _identityName,
         cluster: 'devnet',
-      );
-    });
+      ),
+    );
     if (result == null) {
       throw Exception('Wallet declined authorization');
     }
@@ -72,6 +63,11 @@ class WalletService {
 
   /// Have the wallet sign a compiled message; returns the signed transaction
   /// ready to submit to any RPC (base layer or ER).
+  ///
+  /// NOTE: uses a full authorize(cluster: devnet) per session, NOT
+  /// reauthorize — the legacy MWA 1.x reauthorize request carries no cluster,
+  /// and MWA 2.0 wallets (Seeker) map that to solana:mainnet, making the
+  /// sign sheet claim the app is requesting mainnet.
   Future<SignedTx> signTransaction(CompiledMessage compiled) async {
     final wallet = _publicKey;
     if (wallet == null) throw Exception('Wallet not connected');
@@ -82,12 +78,13 @@ class WalletService {
       signatures: [Signature(List.filled(64, 0), publicKey: wallet)],
     );
     final signed = await _withScenario((client) async {
-      await client.reauthorize(
+      final auth = await client.authorize(
         identityUri: _identityUri,
         iconUri: _iconUri,
         identityName: _identityName,
-        authToken: _authToken!,
+        cluster: 'devnet',
       );
+      if (auth != null) _authToken = auth.authToken;
       return client.signTransactions(
         transactions: [Uint8List.fromList(unsigned.toByteArray().toList())],
       );
@@ -114,7 +111,12 @@ class WalletService {
     }
   }
 
-  static final _identityUri = Uri.parse('https://hatchi.avici.club');
+  // Shown in the wallet's approval sheet. Override with your real domain:
+  //   --dart-define=APP_IDENTITY_URI=https://yourdomain.com
+  static final _identityUri = Uri.parse(const String.fromEnvironment(
+    'APP_IDENTITY_URI',
+    defaultValue: 'https://example.com',
+  ));
   static final _iconUri = Uri.parse('favicon.ico');
   static const _identityName = 'Hatchi';
 }

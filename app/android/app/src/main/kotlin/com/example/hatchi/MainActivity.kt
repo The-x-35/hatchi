@@ -1,4 +1,4 @@
-package club.avici.hatchi
+package com.example.hatchi
 
 import io.flutter.embedding.android.FlutterActivity
 

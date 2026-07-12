@@ -158,6 +158,19 @@ class PetService extends ChangeNotifier {
     lastErSig = sig;
   }
 
+  /// Session keypair valid AND matching the on-chain authorization; if not,
+  /// re-authorize (one wallet sheet) so gasless taps always work.
+  Future<Ed25519HDKeyPair> _ensureSession() async {
+    final keypair = session.keypair;
+    final onChain = pet?.sessionKey.toBase58();
+    if (keypair == null ||
+        !session.isLikelyValid ||
+        onChain != keypair.publicKey.toBase58()) {
+      await _authorizeSession();
+    }
+    return session.keypair!;
+  }
+
   /// Re-authorize a session (e.g. after expiry or on a new device).
   Future<void> renewSession() => _guard(_authorizeSession);
 
@@ -190,8 +203,7 @@ class PetService extends ChangeNotifier {
 
   /// Instant, gasless, no wallet prompt: signed by the session key.
   Future<void> act(String action) => _guard(() async {
-        final keypair = session.keypair;
-        if (keypair == null) throw Exception('No session — renew it first');
+        final keypair = await _ensureSession();
         final sig = await chain.signAndSend(
           chain.erRpc,
           [
@@ -207,8 +219,7 @@ class PetService extends ChangeNotifier {
       });
 
   Future<void> requestEvolve() => _guard(() async {
-        final keypair = session.keypair;
-        if (keypair == null) throw Exception('No session — renew it first');
+        final keypair = await _ensureSession();
         final fromStage = pet!.stage;
         final fromMutation = pet!.mutation;
         final sig = await chain.signAndSend(
@@ -278,8 +289,7 @@ class PetService extends ChangeNotifier {
   Future<void> undelegatePet() => _sessionIntent('undelegate_pet');
 
   Future<void> _sessionIntent(String which) => _guard(() async {
-        final keypair = session.keypair;
-        if (keypair == null) throw Exception('No session — renew it first');
+        final keypair = await _ensureSession();
         final sig = await chain.signAndSend(
           chain.erRpc,
           [
