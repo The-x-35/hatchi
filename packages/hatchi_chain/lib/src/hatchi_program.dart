@@ -19,13 +19,30 @@ class HatchiProgram {
       Ed25519HDPublicKey.fromBase58(KnownPrograms.magicContext);
   static final systemProgram =
       Ed25519HDPublicKey.fromBase58(KnownPrograms.systemProgram);
+  static final vrfProgram =
+      Ed25519HDPublicKey.fromBase58(KnownPrograms.vrfProgram);
+  static final slotHashesSysvar =
+      Ed25519HDPublicKey.fromBase58(KnownPrograms.slotHashesSysvar);
+
+  /// Delegated VRF oracle queue — used for rolls requested on the ER.
+  static final ephemeralOracleQueue =
+      Ed25519HDPublicKey.fromBase58(KnownPrograms.ephemeralOracleQueue);
 
   static const petSeed = 'pet';
 
-  /// Pet PDA: ["pet", owner]
+  /// Pet PDA: ["pet", owner]. Valid for the ORIGINAL owner the pet was
+  /// initialized for — after transfer_pet the address stays the same while
+  /// `pet.owner` changes, so persist the address rather than re-deriving.
   static Future<Ed25519HDPublicKey> petPda(Ed25519HDPublicKey owner) =>
       Ed25519HDPublicKey.findProgramAddress(
         seeds: [petSeed.codeUnits, owner.bytes],
+        programId: programId,
+      );
+
+  /// VRF scoped identity PDA: ["identity"] under the hatchi program.
+  static Future<Ed25519HDPublicKey> programIdentityPda() =>
+      Ed25519HDPublicKey.findProgramAddress(
+        seeds: ['identity'.codeUnits],
         programId: programId,
       );
 
@@ -106,27 +123,108 @@ class HatchiProgram {
     );
   }
 
-  /// feed() — runs on the ER, owner-signed (session keys in Milestone 1).
-  static Future<Instruction> feed({
+  /// create_session(session_key, expiry_ts) — wallet-signed.
+  static Instruction createSession({
     required Ed25519HDPublicKey owner,
-  }) async {
-    final pet = await petPda(owner);
+    required Ed25519HDPublicKey pet,
+    required Ed25519HDPublicKey sessionKey,
+    required int expiryTs,
+  }) =>
+      Instruction(
+        programId: programId,
+        accounts: [
+          AccountMeta.readonly(pubKey: owner, isSigner: true),
+          AccountMeta.writeable(pubKey: pet, isSigner: false),
+        ],
+        data: ByteArray([
+          ...anchorDiscriminator('create_session'),
+          ...sessionKey.bytes,
+          ..._i64le(expiryTs),
+        ]),
+      );
+
+  /// revoke_session() — wallet-signed.
+  static Instruction revokeSession({
+    required Ed25519HDPublicKey owner,
+    required Ed25519HDPublicKey pet,
+  }) =>
+      Instruction(
+        programId: programId,
+        accounts: [
+          AccountMeta.readonly(pubKey: owner, isSigner: true),
+          AccountMeta.writeable(pubKey: pet, isSigner: false),
+        ],
+        data: ByteArray(anchorDiscriminator('revoke_session')),
+      );
+
+  /// feed/play/rest — ER, signed by owner or session key.
+  static Instruction petAction(
+    String action, {
+    required Ed25519HDPublicKey authority,
+    required Ed25519HDPublicKey pet,
+  }) {
+    assert(const {'feed', 'play', 'rest'}.contains(action));
     return Instruction(
       programId: programId,
       accounts: [
-        AccountMeta.readonly(pubKey: owner, isSigner: true),
+        AccountMeta.readonly(pubKey: authority, isSigner: true),
         AccountMeta.writeable(pubKey: pet, isSigner: false),
       ],
-      data: ByteArray(anchorDiscriminator('feed')),
+      data: ByteArray(anchorDiscriminator(action)),
     );
   }
 
-  /// undelegate_pet() — sent to the ER; commits and returns the PDA to base.
-  static Future<Instruction> undelegatePet({
+  /// request_hatch / request_evolve — ER, VRF roll request.
+  static Future<Instruction> requestRoll(
+    String which, {
     required Ed25519HDPublicKey payer,
-    required Ed25519HDPublicKey owner,
+    required Ed25519HDPublicKey pet,
+    required int clientSeed,
+    Ed25519HDPublicKey? oracleQueue,
   }) async {
-    final pet = await petPda(owner);
+    assert(which == 'request_hatch' || which == 'request_evolve');
+    final identity = await programIdentityPda();
+    return Instruction(
+      programId: programId,
+      accounts: [
+        AccountMeta.writeable(pubKey: payer, isSigner: true),
+        AccountMeta.writeable(pubKey: pet, isSigner: false),
+        AccountMeta.writeable(
+            pubKey: oracleQueue ?? ephemeralOracleQueue, isSigner: false),
+        AccountMeta.readonly(pubKey: identity, isSigner: false),
+        AccountMeta.readonly(pubKey: vrfProgram, isSigner: false),
+        AccountMeta.readonly(pubKey: slotHashesSysvar, isSigner: false),
+        AccountMeta.readonly(pubKey: systemProgram, isSigner: false),
+      ],
+      data: ByteArray([...anchorDiscriminator(which), clientSeed & 0xff]),
+    );
+  }
+
+  /// transfer_pet(new_owner) — wallet-signed; clears the session key.
+  static Instruction transferPet({
+    required Ed25519HDPublicKey owner,
+    required Ed25519HDPublicKey pet,
+    required Ed25519HDPublicKey newOwner,
+  }) =>
+      Instruction(
+        programId: programId,
+        accounts: [
+          AccountMeta.readonly(pubKey: owner, isSigner: true),
+          AccountMeta.writeable(pubKey: pet, isSigner: false),
+        ],
+        data: ByteArray([
+          ...anchorDiscriminator('transfer_pet'),
+          ...newOwner.bytes,
+        ]),
+      );
+
+  /// commit_pet / undelegate_pet — sent to the ER.
+  static Instruction commitOrUndelegate(
+    String which, {
+    required Ed25519HDPublicKey payer,
+    required Ed25519HDPublicKey pet,
+  }) {
+    assert(which == 'commit_pet' || which == 'undelegate_pet');
     return Instruction(
       programId: programId,
       accounts: [
@@ -135,17 +233,33 @@ class HatchiProgram {
         AccountMeta.readonly(pubKey: magicProgram, isSigner: false),
         AccountMeta.writeable(pubKey: magicContext, isSigner: false),
       ],
-      data: ByteArray(anchorDiscriminator('undelegate_pet')),
+      data: ByteArray(anchorDiscriminator(which)),
     );
   }
+
+  static List<int> _i64le(int v) {
+    final b = ByteData(8)..setInt64(0, v, Endian.little);
+    return b.buffer.asUint8List();
+  }
+}
+
+/// Evolution stages.
+abstract class PetStage {
+  static const egg = 0;
+  static const hatchling = 1;
+  static const juvenile = 2;
+  static const adult = 3;
 }
 
 /// Decoded Pet account (Borsh, layout per IDL).
 class Pet {
   Pet({
     required this.owner,
+    required this.sessionKey,
+    required this.sessionExpiry,
     required this.createdTs,
     required this.birthTs,
+    required this.stageStartedTs,
     required this.lastActionTs,
     required this.stage,
     required this.species,
@@ -164,16 +278,25 @@ class Pet {
     var o = 8;
     final owner = Ed25519HDPublicKey(data.sublist(o, o + 32));
     o += 32;
+    final sessionKey = Ed25519HDPublicKey(data.sublist(o, o + 32));
+    o += 32;
+    final sessionExpiry = readI64(data, o);
+    o += 8;
     final createdTs = readI64(data, o);
     o += 8;
     final birthTs = readI64(data, o);
+    o += 8;
+    final stageStartedTs = readI64(data, o);
     o += 8;
     final lastActionTs = readI64(data, o);
     o += 8;
     return Pet(
       owner: owner,
+      sessionKey: sessionKey,
+      sessionExpiry: sessionExpiry,
       createdTs: createdTs,
       birthTs: birthTs,
+      stageStartedTs: stageStartedTs,
       lastActionTs: lastActionTs,
       stage: data[o],
       species: data[o + 1],
@@ -189,8 +312,11 @@ class Pet {
   }
 
   final Ed25519HDPublicKey owner;
+  final Ed25519HDPublicKey sessionKey;
+  final int sessionExpiry;
   final int createdTs;
   final int birthTs;
+  final int stageStartedTs;
   final int lastActionTs;
   final int stage;
   final int species;
@@ -203,9 +329,17 @@ class Pet {
   final bool vrfPending;
   final int bump;
 
+  static const stageNames = ['Egg', 'Hatchling', 'Juvenile', 'Adult'];
+  static const rarityNames = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary'];
+  static const speciesNames = ['Embera', 'Aquari', 'Verdil'];
+
+  String get stageName => stageNames[stage.clamp(0, 3)];
+  String get rarityName => rarityNames[rarity.clamp(0, 4)];
+  String get speciesName => speciesNames[species.clamp(0, 2)];
+
   @override
   String toString() =>
-      'Pet(owner: ${owner.toBase58().substring(0, 8)}…, stage: $stage, '
-      'hunger: $hunger, happiness: $happiness, energy: $energy, '
-      'lastAction: $lastActionTs)';
+      'Pet(stage: $stageName, species: $speciesName, rarity: $rarityName, '
+      'traits: $traits, mutation: $mutation, hunger: $hunger, '
+      'happiness: $happiness, energy: $energy, vrfPending: $vrfPending)';
 }

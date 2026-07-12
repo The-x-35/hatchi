@@ -6,7 +6,7 @@ resolution = true
 skip-lint = false
 
 [programs.devnet]
-hatchi = "28qASYHuHJ9b9F8wjLXekVMrq7x6d47WWEYVdxJ9EucF"
+hatchi = "5Lf291dTqbVbyUkBdEEhSha5fjNTUoGUd9c9k6L3Qm8s"
 
 [provider]
 cluster = "devnet"

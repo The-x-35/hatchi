@@ -19,9 +19,16 @@ class HatchiEndpoints {
 }
 
 class KnownPrograms {
-  static const hatchi = '28qASYHuHJ9b9F8wjLXekVMrq7x6d47WWEYVdxJ9EucF';
+  static const hatchi = '5Lf291dTqbVbyUkBdEEhSha5fjNTUoGUd9c9k6L3Qm8s';
   static const delegation = 'DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh';
   static const magicProgram = 'Magic11111111111111111111111111111111111111';
   static const magicContext = 'MagicContext1111111111111111111111111111111';
   static const systemProgram = '11111111111111111111111111111111';
+  static const vrfProgram = 'Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz';
+  static const slotHashesSysvar = 'SysvarS1otHashes111111111111111111111111111';
+
+  /// VRF oracle queues (devnet/mainnet share addresses).
+  static const baseOracleQueue = 'Cuj97ggrhhidhbu39TijNVqE74xvKJ69gDervRUXAxGh';
+  static const ephemeralOracleQueue =
+      '5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc';
 }
