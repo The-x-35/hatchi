@@ -16,6 +16,8 @@ import 'nursery_screen.dart';
 import '../screens/details_screen.dart';
 import '../screens/trade_screen.dart';
 
+const _overlayChannel = MethodChannel('hatchi/overlay');
+
 /// The Talking-Tom-style playroom: a 3D-parallax stage where every real
 /// action is a real on-chain action. Drag food from the pantry to the
 /// pet's mouth (feed tx), fling the ball for it to chase (play tx), swipe
@@ -47,6 +49,7 @@ class _PlayroomScreenState extends State<PlayroomScreen>
   Ticker? _ballTicker;
 
   // Transient UI state.
+  double _hopX = 0;
   String? _speech;
   Timer? _speechTimer;
   Timer? _moodChatter;
@@ -128,6 +131,11 @@ class _PlayroomScreenState extends State<PlayroomScreen>
   void _playFetch(PetService service) {
     HapticFeedback.lightImpact();
     _reaction.value = CreatureReaction.wiggle;
+    // Hop toward the ball, then bounce back.
+    setState(() => _hopX = _ball.dx.clamp(-70.0, 70.0));
+    Timer(const Duration(milliseconds: 650), () {
+      if (mounted) setState(() => _hopX = 0);
+    });
     _say(['got it!!', 'again again!', 'zoomies!'][Random().nextInt(3)]);
     unawaited(service.act('play').catchError((_) {}));
   }
@@ -263,8 +271,11 @@ class _PlayroomScreenState extends State<PlayroomScreen>
                               child: const _Poof(),
                             ),
                           // The pet: 3D perspective rig + drop target + poke.
-                          Positioned(
+                          AnimatedPositioned(
+                            duration: const Duration(milliseconds: 320),
+                            curve: Curves.easeOutBack,
                             bottom: 26,
+                            left: _stageSize.width / 2 - 135 + _hopX,
                             child: DragTarget<int>(
                               onAcceptWithDetails: (d) =>
                                   _feed(service, d.data),
@@ -533,6 +544,19 @@ class _TopBar extends StatelessWidget {
                       await service.commitPet();
                     case 'undelegate':
                       await service.undelegatePet();
+                    case 'overlay':
+                      try {
+                        final r = await _overlayChannel
+                            .invokeMethod<String>('toggle');
+                        if (r == 'permission' && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text('Grant "Display over other '
+                                      'apps", then toggle again')));
+                        }
+                      } catch (_) {}
+                    case 'reset':
+                      await service.resetPet();
                     case 'disconnect':
                       await service.disconnect();
                   }
@@ -543,6 +567,8 @@ class _TopBar extends StatelessWidget {
                 PopupMenuItem(value: 'trade', child: Text('Gift / trade')),
                 PopupMenuItem(value: 'commit', child: Text('Commit to base layer')),
                 PopupMenuItem(value: 'undelegate', child: Text('Undelegate')),
+                PopupMenuItem(value: 'overlay', child: Text('🫧 Floating pet (all screens)')),
+                PopupMenuItem(value: 'reset', child: Text('♻️ Start fresh (close pet)')),
                 PopupMenuItem(value: 'disconnect', child: Text('Disconnect')),
               ],
             ),

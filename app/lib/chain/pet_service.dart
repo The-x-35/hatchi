@@ -390,6 +390,24 @@ class PetService extends ChangeNotifier {
   Future<List<(Ed25519HDPublicKey, Pet)>> fetchNursery() =>
       chain.listAllPets(chain.erRpc);
 
+  /// Close the pet entirely (rent refunds to the wallet) so a fresh egg
+  /// can be minted — the "start over" for demos and re-recordings.
+  Future<void> resetPet() => _guard(() async {
+        final owner = wallet.publicKey!;
+        await _undelegateAndSettle();
+        final sig = await _walletSignAndSend(chain.baseRpc, [
+          HatchiProgram.closePet(owner: owner, pet: petAddress!),
+        ]);
+        await chain.confirm(chain.baseRpc, sig);
+        lastBaseSig = sig;
+        pet = null;
+        needsMigration = false;
+        _heartbeatScheduled = false;
+        await session.clear();
+        await Future<void>.delayed(const Duration(seconds: 2));
+        await locatePet();
+      });
+
   Future<void> commitPet() => _sessionIntent('commit_pet');
   Future<void> undelegatePet() => _sessionIntent('undelegate_pet');
 
