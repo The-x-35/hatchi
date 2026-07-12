@@ -88,6 +88,12 @@ pub mod hatchi {
     /// a pet can be initialized for any wallet (the app passes the MWA wallet).
     pub fn initialize_pet(ctx: Context<InitializePet>, owner: Pubkey) -> Result<()> {
         let pet = &mut ctx.accounts.pet;
+        // init_if_needed heals zombie accounts (zeroed by a close that a
+        // late ER commit resurrected). A live pet must never be re-initialized.
+        require!(
+            pet.owner == Pubkey::default(),
+            HatchiError::PetAlreadyExists
+        );
         let now = Clock::get()?.unix_timestamp;
         pet.owner = owner;
         pet.session_key = Pubkey::default();
@@ -630,7 +636,7 @@ pub struct InitializePet<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     #[account(
-        init,
+        init_if_needed,
         payer = payer,
         space = 8 + Pet::INIT_SPACE,
         seeds = [PET_SEED, owner.as_ref()],
@@ -885,4 +891,6 @@ pub enum HatchiError {
     CrankEncoding,
     #[msg("A Hatchi can't playdate itself")]
     PlaydateWithSelf,
+    #[msg("A pet already lives at this address")]
+    PetAlreadyExists,
 }

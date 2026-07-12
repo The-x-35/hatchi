@@ -98,6 +98,12 @@ class PetService extends ChangeNotifier {
     final owner = wallet.publicKey!;
     var address = await HatchiProgram.petPda(owner);
     var found = await _fetchFromBestSource(address);
+    // A zombie (closed-then-resurrected, all-zero) account reads as owned by
+    // the default pubkey — treat it as "no pet"; init_if_needed heals it.
+    if (found != null &&
+        found.owner.toBase58() == '11111111111111111111111111111111') {
+      found = null;
+    }
     if (found == null) {
       final scanned = await _scanByOwner(owner);
       if (scanned != null) {
@@ -395,6 +401,9 @@ class PetService extends ChangeNotifier {
   Future<void> resetPet() => _guard(() async {
         final owner = wallet.publicKey!;
         await _undelegateAndSettle();
+        // Let any in-flight ER commits land before closing, so a late
+        // commit can't resurrect the account as a zombie.
+        await Future<void>.delayed(const Duration(seconds: 5));
         final sig = await _walletSignAndSend(chain.baseRpc, [
           HatchiProgram.closePet(owner: owner, pet: petAddress!),
         ]);
