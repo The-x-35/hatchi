@@ -7,6 +7,6 @@ environment:
   sdk: ">=3.0.0 <4.0.0"
 
 dependencies:
-  solana: ^0.32.0
+  solana: ^0.31.2
   crypto: ^3.0.3
   http: ^1.2.0

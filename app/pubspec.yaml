@@ -1,0 +1,27 @@
+name: hatchi
+description: "Hatchi — your onchain companion, hatched fair. Lives on a MagicBlock Ephemeral Rollup."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.11.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  hatchi_chain:
+    path: ../packages/hatchi_chain
+  solana: ^0.31.2
+  solana_mobile_client: ^0.1.2
+  flutter_svg: ^2.0.10
+  provider: ^6.1.2
+  shared_preferences: ^2.2.3
+  url_launcher: ^6.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
