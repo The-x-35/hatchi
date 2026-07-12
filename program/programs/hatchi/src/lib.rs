@@ -738,8 +738,10 @@ pub struct Playdate<'info> {
 pub struct CommitPet<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
+    /// CHECK: only passed to the commit/undelegate intent — never
+    /// deserialized, so this works on any historical account layout.
     #[account(mut)]
-    pub pet: Account<'info, Pet>,
+    pub pet: AccountInfo<'info>,
 }
 
 #[account]

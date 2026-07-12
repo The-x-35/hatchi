@@ -458,12 +458,9 @@ class PetService extends ChangeNotifier {
   }
 
   Future<void> _undelegateAndSettle() async {
-    try {
-      final status = await chain.delegationStatus(petAddress!);
-      isDelegated = status['isDelegated'] == true;
-    } on Exception {
-      // keep last known value
-    }
+    // Ground truth = the base-layer owner (the router can hiccup).
+    final baseOwner = await chain.baseOwnerOf(petAddress!);
+    isDelegated = baseOwner == KnownPrograms.delegation;
     if (!isDelegated) return;
     final payer = session.keypair ?? await Ed25519HDKeyPair.random();
     final sig = await chain.signAndSend(
