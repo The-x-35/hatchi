@@ -8,6 +8,8 @@ import 'package:solana/encoder.dart';
 import 'package:solana/solana.dart';
 
 import '../config.dart';
+import '../game/projection.dart';
+import '../widget_sync.dart';
 import 'session_service.dart';
 import 'wallet_service.dart';
 
@@ -238,6 +240,74 @@ class PetService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Feed a specific pantry food — the drag-to-mouth action.
+  Future<void> feedFood(int foodType) => _guard(() async {
+        final keypair = await _ensureSession();
+        final sig = await chain.signAndSend(
+          chain.erRpc,
+          [
+            HatchiProgram.feed(
+                authority: keypair.publicKey,
+                pet: petAddress!,
+                foodType: foodType),
+          ],
+          [keypair],
+          skipPreflight: true,
+        );
+        await chain.confirm(chain.erRpc, sig);
+        lastErSig = sig;
+        await _refresh();
+      });
+
+  /// Claim a VRF food drop. Returns the food type that the oracle rolled
+  /// (by diffing the pantry), or null on timeout.
+  Future<int?> requestFood() async {
+    int? dropped;
+    await _guard(() async {
+      final keypair = await _ensureSession();
+      final before = List<int>.from(pet!.pantry);
+      final sig = await chain.signAndSend(
+        chain.erRpc,
+        [
+          await HatchiProgram.requestRoll(
+            'request_food',
+            payer: keypair.publicKey,
+            pet: petAddress!,
+            clientSeed: Random().nextInt(256),
+          ),
+        ],
+        [keypair],
+        skipPreflight: true,
+      );
+      await chain.confirm(chain.erRpc, sig);
+      lastErSig = sig;
+      await _pollUntil((p) => !p.vrfPending && p.lastFoodClaimTs > 0,
+          timeout: const Duration(seconds: 30));
+      for (var i = 0; i < 4; i++) {
+        if (pet!.pantry[i] > before[i]) dropped = i;
+      }
+    });
+    return dropped;
+  }
+
+  Future<void> cleanPoop() => act('clean');
+
+  Future<void> setName(String name) => _guard(() async {
+        final keypair = await _ensureSession();
+        final sig = await chain.signAndSend(
+          chain.erRpc,
+          [
+            HatchiProgram.setName(
+                authority: keypair.publicKey, pet: petAddress!, name: name),
+          ],
+          [keypair],
+          skipPreflight: true,
+        );
+        await chain.confirm(chain.erRpc, sig);
+        lastErSig = sig;
+        await _refresh();
+      });
+
   Future<void> commitPet() => _sessionIntent('commit_pet');
   Future<void> undelegatePet() => _sessionIntent('undelegate_pet');
 
@@ -435,6 +505,9 @@ class PetService extends ChangeNotifier {
         phase = updated.vrfPending ? PetPhase.hatching : PetPhase.egg;
       } else if (phase != PetPhase.hatching || !updated.vrfPending) {
         phase = PetPhase.alive;
+      }
+      if (updated.stage > 0) {
+        unawaited(WidgetSync.update(updated, PetProjection(updated)));
       }
       notifyListeners();
     }

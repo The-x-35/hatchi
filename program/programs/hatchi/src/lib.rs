@@ -60,6 +60,13 @@ pub const MUTATION_CHANCE_PCT: u8 = 15;
 
 pub const SPECIES_COUNT: u8 = 3;
 
+// Food economy — types rolled by VRF on claim (weighted).
+pub const FOOD_TYPES: usize = 4; // 0 Berry, 1 Fish, 2 Cake, 3 Golden Tonic
+pub const FOOD_CLAIM_COOLDOWN_SECS: i64 = 60;
+pub const PANTRY_MAX_PER_TYPE: u8 = 9;
+// Poop accrues every 2 minutes since last clean (capped in the client art).
+pub const CLEAN_HAPPINESS_GAIN: u8 = 10;
+
 #[ephemeral]
 #[program]
 pub mod hatchi {
@@ -77,6 +84,11 @@ pub mod hatchi {
         pet.birth_ts = 0;
         pet.stage_started_ts = now;
         pet.last_action_ts = now;
+        pet.last_cleaned_ts = now;
+        pet.last_food_claim_ts = 0;
+        pet.pantry = [1, 0, 0, 0]; // one starter berry
+        pet.care_count = 0;
+        pet.name = [0; 16];
         pet.stage = STAGE_EGG;
         pet.species = 0;
         pet.rarity = 0;
@@ -127,16 +139,121 @@ pub mod hatchi {
         Ok(())
     }
 
-    /// Feed — runs on the ER, owner- or session-signed, gasless.
-    pub fn feed(ctx: Context<PetAction>) -> Result<()> {
+    /// Feed a specific food from the on-chain pantry — runs on the ER.
+    /// Effects per type: Berry (+15 hunger +5 happy), Fish (+25 hunger),
+    /// Cake (+10 hunger +15 happy −5 energy), Golden Tonic (+30 all).
+    pub fn feed(ctx: Context<PetAction>, food_type: u8) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let pet = &mut ctx.accounts.pet;
+        pet.assert_authority(&ctx.accounts.authority.key(), now)?;
+        pet.require_hatched()?;
+        let idx = food_type as usize;
+        require!(idx < FOOD_TYPES, HatchiError::UnknownFood);
+        require!(pet.pantry[idx] > 0, HatchiError::PantryEmpty);
+        pet.pantry[idx] -= 1;
+        pet.apply_decay(now);
+        match food_type {
+            0 => {
+                pet.hunger = clamp_add(pet.hunger, 15);
+                pet.happiness = clamp_add(pet.happiness, 5);
+            }
+            1 => pet.hunger = clamp_add(pet.hunger, 25),
+            2 => {
+                pet.hunger = clamp_add(pet.hunger, 10);
+                pet.happiness = clamp_add(pet.happiness, 15);
+                pet.energy = pet.energy.saturating_sub(5);
+            }
+            _ => {
+                pet.hunger = clamp_add(pet.hunger, 30);
+                pet.happiness = clamp_add(pet.happiness, 30);
+                pet.energy = clamp_add(pet.energy, 30);
+            }
+        }
+        pet.care_count = pet.care_count.saturating_add(1);
+        pet.last_action_ts = now;
+        Ok(())
+    }
+
+    /// Scoop the poop — runs on the ER. Poop accrual is derived
+    /// deterministically from last_cleaned_ts by clients.
+    pub fn clean(ctx: Context<PetAction>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let pet = &mut ctx.accounts.pet;
         pet.assert_authority(&ctx.accounts.authority.key(), now)?;
         pet.require_hatched()?;
         pet.apply_decay(now);
-        pet.hunger = clamp_add(pet.hunger, FEED_HUNGER_GAIN);
-        pet.energy = clamp_add(pet.energy, FEED_ENERGY_GAIN);
+        pet.happiness = clamp_add(pet.happiness, CLEAN_HAPPINESS_GAIN);
+        pet.last_cleaned_ts = now;
+        pet.care_count = pet.care_count.saturating_add(1);
         pet.last_action_ts = now;
+        Ok(())
+    }
+
+    /// Name the Hatchi (UTF-8, zero-padded). Owner- or session-signed.
+    pub fn set_name(ctx: Context<PetAction>, name: [u8; 16]) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let pet = &mut ctx.accounts.pet;
+        pet.assert_authority(&ctx.accounts.authority.key(), now)?;
+        pet.name = name;
+        Ok(())
+    }
+
+    /// Ask the VRF oracle what food falls from the sky. Session-signed on
+    /// the ER; 60s cooldown. The callback stocks the pantry.
+    pub fn request_food(ctx: Context<RequestRoll>, client_seed: u8) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        {
+            let pet = &mut ctx.accounts.pet;
+            pet.assert_authority(&ctx.accounts.payer.key(), now)?;
+            pet.require_hatched()?;
+            require!(!pet.vrf_pending, HatchiError::RollAlreadyPending);
+            require!(
+                now.saturating_sub(pet.last_food_claim_ts) >= FOOD_CLAIM_COOLDOWN_SECS,
+                HatchiError::FoodClaimCooldown
+            );
+            pet.vrf_pending = true;
+        }
+        let ix = create_request_scoped_randomness_ix(RequestRandomnessParams {
+            payer: ctx.accounts.payer.key(),
+            oracle_queue: ctx.accounts.oracle_queue.key(),
+            callback_program_id: ID,
+            callback_discriminator: instruction::CallbackFood::DISCRIMINATOR.to_vec(),
+            caller_seed: [client_seed; 32],
+            accounts_metas: Some(vec![SerializableAccountMeta {
+                pubkey: ctx.accounts.pet.key(),
+                is_signer: false,
+                is_writable: true,
+            }]),
+            ..Default::default()
+        });
+        ctx.accounts
+            .invoke_signed_vrf(&ctx.accounts.payer.to_account_info(), &ix)?;
+        Ok(())
+    }
+
+    /// VRF callback: weighted food type (40/30/25/5) and quantity 1–2.
+    pub fn callback_food(ctx: Context<VrfCallback>, randomness: [u8; 32]) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let pet = &mut ctx.accounts.pet;
+        require!(pet.vrf_pending, HatchiError::NoRollPending);
+        let roll = vrf_sdk::rnd::random_u8_with_range(&randomness, 0, 99);
+        let food_type: usize = match roll {
+            0..=39 => 0,
+            40..=69 => 1,
+            70..=94 => 2,
+            _ => 3,
+        };
+        let qty = 1 + (randomness[3] % 2);
+        pet.pantry[food_type] =
+            pet.pantry[food_type].saturating_add(qty).min(PANTRY_MAX_PER_TYPE);
+        pet.last_food_claim_ts = now;
+        pet.vrf_pending = false;
+        emit!(FoodDropEvent {
+            pet: pet.key(),
+            food_type: food_type as u8,
+            quantity: qty,
+            randomness,
+        });
         Ok(())
     }
 
@@ -150,6 +267,7 @@ pub mod hatchi {
         pet.happiness = clamp_add(pet.happiness, PLAY_HAPPINESS_GAIN);
         pet.energy = pet.energy.saturating_sub(PLAY_ENERGY_COST);
         pet.hunger = pet.hunger.saturating_sub(PLAY_HUNGER_COST);
+        pet.care_count = pet.care_count.saturating_add(1);
         pet.last_action_ts = now;
         Ok(())
     }
@@ -163,6 +281,7 @@ pub mod hatchi {
         pet.apply_decay(now);
         pet.energy = clamp_add(pet.energy, REST_ENERGY_GAIN);
         pet.happiness = clamp_add(pet.happiness, REST_HAPPINESS_GAIN);
+        pet.care_count = pet.care_count.saturating_add(1);
         pet.last_action_ts = now;
         Ok(())
     }
@@ -212,6 +331,11 @@ pub mod hatchi {
         pet.birth_ts = now;
         pet.stage_started_ts = now;
         pet.last_action_ts = now;
+        pet.last_cleaned_ts = now;
+        pet.last_food_claim_ts = 0;
+        pet.pantry = [1, 0, 0, 0]; // one starter berry
+        pet.care_count = 0;
+        pet.name = [0; 16];
         pet.hunger = 80;
         pet.happiness = 80;
         pet.energy = 80;
@@ -285,6 +409,11 @@ pub mod hatchi {
         }
         pet.stage_started_ts = now;
         pet.last_action_ts = now;
+        pet.last_cleaned_ts = now;
+        pet.last_food_claim_ts = 0;
+        pet.pantry = [1, 0, 0, 0]; // one starter berry
+        pet.care_count = 0;
+        pet.name = [0; 16];
         pet.vrf_pending = false;
         emit!(EvolveEvent {
             pet: pet.key(),
@@ -444,6 +573,14 @@ pub struct Pet {
     /// When the current evolution stage began.
     pub stage_started_ts: i64,
     pub last_action_ts: i64,
+    pub last_cleaned_ts: i64,
+    pub last_food_claim_ts: i64,
+    /// Claimed-but-uneaten food per type (VRF drops).
+    pub pantry: [u8; FOOD_TYPES],
+    /// Lifetime care actions (feeds, plays, rests, cleans).
+    pub care_count: u16,
+    /// UTF-8, zero-padded — set by the owner.
+    pub name: [u8; 16],
     pub stage: u8,
     pub species: u8,
     pub rarity: u8,
@@ -505,6 +642,14 @@ pub struct HatchEvent {
 }
 
 #[event]
+pub struct FoodDropEvent {
+    pub pet: Pubkey,
+    pub food_type: u8,
+    pub quantity: u8,
+    pub randomness: [u8; 32],
+}
+
+#[event]
 pub struct EvolveEvent {
     pub pet: Pubkey,
     pub owner: Pubkey,
@@ -538,4 +683,10 @@ pub enum HatchiError {
     NeedsMoreCare,
     #[msg("Unrecognized VRF oracle queue")]
     InvalidOracleQueue,
+    #[msg("Unknown food type")]
+    UnknownFood,
+    #[msg("No food of that type in the pantry — claim a drop first")]
+    PantryEmpty,
+    #[msg("Food drop cooldown is still running")]
+    FoodClaimCooldown,
 }

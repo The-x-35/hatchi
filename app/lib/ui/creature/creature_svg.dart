@@ -57,6 +57,8 @@ String creatureSvg({
   bool blink = false,
   bool chomp = false,
   double crack = 0,
+  double lookX = 0,
+  double lookY = 0,
 }) {
   if (stage == 0) return eggSvg(species: species, crack: crack);
   final p = paletteFor(species, traits);
@@ -77,7 +79,7 @@ String creatureSvg({
   if (mutation == 2) parts.write(_crystals(p));
   parts.write(_crest(species, stage, p));
   if (mutation == 3) parts.write(_starMark(p));
-  parts.write(_face(t, p, mood: mood, blink: blink, chomp: chomp));
+  parts.write(_face(t, p, mood: mood, blink: blink, chomp: chomp, lookX: lookX, lookY: lookY));
   parts.write(_feet(p));
   if (stage >= 2) parts.write(_arms(p));
   if (stage >= 2) parts.write(_accessory(t[5], stage, p));
@@ -229,19 +231,30 @@ String _tail(int species, int stage, CreaturePalette p) {
 }
 
 String _face(List<int> t, CreaturePalette p,
-    {required PetMood mood, required bool blink, required bool chomp}) {
+    {required PetMood mood,
+    required bool blink,
+    required bool chomp,
+    double lookX = 0,
+    double lookY = 0}) {
   final buf = StringBuffer();
   buf.write('<g>');
   // Cheeks.
   buf.write('<ellipse cx="86" cy="128" rx="10" ry="6" fill="#FF8A80" opacity="0.45"/>'
       '<ellipse cx="154" cy="128" rx="10" ry="6" fill="#FF8A80" opacity="0.45"/>');
-  buf.write(_eyes(t[2], mood: mood, blink: blink));
+  buf.write(_eyes(t[2], mood: mood, blink: blink, lookX: lookX, lookY: lookY));
   buf.write(_mouth(t[3], mood: mood, chomp: chomp, p: p));
   buf.write('</g>');
   return buf.toString();
 }
 
-String _eyes(int eyeTrait, {required PetMood mood, required bool blink}) {
+String _eyes(int eyeTrait,
+    {required PetMood mood,
+    required bool blink,
+    double lookX = 0,
+    double lookY = 0}) {
+  // Pupils/highlights shift toward where the pet is looking (finger/tilt).
+  final dx = (lookX * 4).clamp(-4.0, 4.0);
+  final dyEye = (lookY * 3).clamp(-3.0, 3.0);
   if (blink || mood == PetMood.sleepy) {
     // Closed: content arcs (sleepy droops slightly).
     final dy = mood == PetMood.sleepy ? 3 : 0;
@@ -252,7 +265,7 @@ String _eyes(int eyeTrait, {required PetMood mood, required bool blink}) {
   final v = eyeTrait % 4;
   final buf = StringBuffer();
   for (final cx in [98, 142]) {
-    buf.write('<ellipse cx="$cx" cy="108" rx="13" ry="15" fill="#2B2333"/>');
+    buf.write('<ellipse cx="${cx + dx * 0.5}" cy="${108 + dyEye * 0.5}" rx="13" ry="15" fill="#2B2333"/>');
     if (mood == PetMood.sad) {
       buf.write('<path d="M${cx - 14} 96 l28 8" stroke="#2B2333" stroke-width="5" stroke-linecap="round" '
           'transform="${cx > 120 ? 'scale(-1 1) translate(-${2 * cx} 0)' : ''}"/>');
@@ -267,7 +280,8 @@ String _eyes(int eyeTrait, {required PetMood mood, required bool blink}) {
       case 3: // star highlight
         buf.write('<path d="M$cx 100 l2.2 5 5 .7 -3.6 3.6 .9 5.2 -4.5 -2.5 -4.5 2.5 .9 -5.2 -3.6 -3.6 5 -.7 Z" fill="#FFFFFF"/>');
       default:
-        buf.write('<circle cx="${cx + 4}" cy="103" r="4.5" fill="#FFFFFF"/>');
+        buf.write(
+            '<circle cx="${cx + 4 + dx}" cy="${103 + dyEye}" r="4.5" fill="#FFFFFF"/>');
     }
   }
   return buf.toString();

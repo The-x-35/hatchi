@@ -20,6 +20,7 @@ class CreatureView extends StatefulWidget {
     this.size = 260,
     this.reaction,
     this.crack = 0,
+    this.look = Offset.zero,
   });
 
   final Pet pet;
@@ -27,6 +28,9 @@ class CreatureView extends StatefulWidget {
   final double size;
   final ValueNotifier<CreatureReaction?>? reaction;
   final double crack;
+
+  /// Where the pet is looking, each axis −1..1 (finger / device tilt).
+  final Offset look;
 
   @override
   State<CreatureView> createState() => _CreatureViewState();
@@ -118,6 +122,8 @@ class _CreatureViewState extends State<CreatureView>
       blink: _blink,
       chomp: _chomp,
       crack: widget.crack,
+      lookX: widget.look.dx,
+      lookY: widget.look.dy,
     );
     final slow = widget.mood == PetMood.sad || widget.mood == PetMood.sleepy;
     return AnimatedBuilder(

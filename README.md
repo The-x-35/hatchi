@@ -38,6 +38,11 @@ the wallet sheet stalls and can't even label the network correctly. Keep
 wallet signatures on the base layer and everything is a normal devnet
 transaction the wallet fully understands.
 
+0. **VRF food drops** — tap the gift button and the ephemeral-vrf oracle
+   rolls what falls from the sky (Berry 40% / Fish 30% / Cake 25% / Golden
+   Tonic 5%, quantity 1–2) straight into an on-chain pantry inside the pet
+   account. Feeding **drags a claimed food to the pet's mouth** and burns it
+   with per-food effects — a real transaction per bite session.
 1. **Mint (one wallet approval)** — a single base-layer transaction runs
    `initialize_pet` (create the PDA, `["pet", owner]`), `create_session`
    (authorize an ephemeral device key with a 24h expiry — the session lives
@@ -49,7 +54,11 @@ transaction the wallet fully understands.
    verifiable randomness deciding species, six trait bytes, and rarity
    (60/25/10/4/1%). The roll is a real transaction you can open in an
    explorer.
-3. **Care + decay** — feed/play/rest are session-signed ER transactions:
+3. **Care + decay** — every playroom interaction is a session-signed ER
+   transaction: drag food → `feed(food_type)`, fling the ball and the pet
+   catches it → `play`, swipe the 💩 (accrued deterministically from
+   `last_cleaned_ts`) → `clean`, lights-out → `rest`, and the name banner
+   writes `set_name` on-chain. All:
    ~50ms, zero fees, zero popups (the session key holds 0 SOL — ER
    transactions are gasless). Stats decay deterministically from
    `last_action_ts` (2/2/1 points per minute). Neglect makes a Hatchi sad or
@@ -74,6 +83,16 @@ hand-builds every instruction from the exported IDL: 8-byte discriminator
 including the delegation buffer/record/metadata PDAs and the VRF
 `program_identity`/queue accounts. The Flutter app and the CLI test tools
 share this package; **zero servers, zero JS**.
+
+### The playroom
+
+The home screen is a Talking-Tom-style stage, not a button grid: the
+creature is a **3D perspective rig** that leans with device tilt
+(gyroscope parallax across room layers) and follows your finger with its
+eyes; poke it and it giggles. A health ring blends the three stats minus
+mess; sickness shows when anything hits zero (recoverable — no permadeath).
+An **Android home-screen widget** shows a live PNG snapshot of the creature
+with its stats, updated by the app.
 
 ## Repo layout
 

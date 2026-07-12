@@ -157,13 +157,13 @@ class HatchiProgram {
         data: ByteArray(anchorDiscriminator('revoke_session')),
       );
 
-  /// feed/play/rest — ER, signed by owner or session key.
+  /// play/rest/clean — ER, signed by owner or session key.
   static Instruction petAction(
     String action, {
     required Ed25519HDPublicKey authority,
     required Ed25519HDPublicKey pet,
   }) {
-    assert(const {'feed', 'play', 'rest'}.contains(action));
+    assert(const {'play', 'rest', 'clean'}.contains(action));
     return Instruction(
       programId: programId,
       accounts: [
@@ -171,6 +171,40 @@ class HatchiProgram {
         AccountMeta.writeable(pubKey: pet, isSigner: false),
       ],
       data: ByteArray(anchorDiscriminator(action)),
+    );
+  }
+
+  /// feed(food_type) — consumes one item from the on-chain pantry.
+  static Instruction feed({
+    required Ed25519HDPublicKey authority,
+    required Ed25519HDPublicKey pet,
+    required int foodType,
+  }) =>
+      Instruction(
+        programId: programId,
+        accounts: [
+          AccountMeta.readonly(pubKey: authority, isSigner: true),
+          AccountMeta.writeable(pubKey: pet, isSigner: false),
+        ],
+        data: ByteArray([...anchorDiscriminator('feed'), foodType & 0xff]),
+      );
+
+  /// set_name(name) — UTF-8, zero-padded to 16 bytes.
+  static Instruction setName({
+    required Ed25519HDPublicKey authority,
+    required Ed25519HDPublicKey pet,
+    required String name,
+  }) {
+    final bytes = List<int>.filled(16, 0);
+    final encoded = name.codeUnits.take(16).toList();
+    bytes.setRange(0, encoded.length, encoded);
+    return Instruction(
+      programId: programId,
+      accounts: [
+        AccountMeta.readonly(pubKey: authority, isSigner: true),
+        AccountMeta.writeable(pubKey: pet, isSigner: false),
+      ],
+      data: ByteArray([...anchorDiscriminator('set_name'), ...bytes]),
     );
   }
 
@@ -182,7 +216,8 @@ class HatchiProgram {
     required int clientSeed,
     Ed25519HDPublicKey? oracleQueue,
   }) async {
-    assert(which == 'request_hatch' || which == 'request_evolve');
+    assert(const {'request_hatch', 'request_evolve', 'request_food'}
+        .contains(which));
     final identity = await programIdentityPda();
     return Instruction(
       programId: programId,
@@ -261,6 +296,11 @@ class Pet {
     required this.birthTs,
     required this.stageStartedTs,
     required this.lastActionTs,
+    required this.lastCleanedTs,
+    required this.lastFoodClaimTs,
+    required this.pantry,
+    required this.careCount,
+    required this.nameBytes,
     required this.stage,
     required this.species,
     required this.rarity,
@@ -290,6 +330,16 @@ class Pet {
     o += 8;
     final lastActionTs = readI64(data, o);
     o += 8;
+    final lastCleanedTs = readI64(data, o);
+    o += 8;
+    final lastFoodClaimTs = readI64(data, o);
+    o += 8;
+    final pantry = data.sublist(o, o + 4);
+    o += 4;
+    final careCount = data[o] | (data[o + 1] << 8);
+    o += 2;
+    final nameBytes = data.sublist(o, o + 16);
+    o += 16;
     return Pet(
       owner: owner,
       sessionKey: sessionKey,
@@ -298,6 +348,11 @@ class Pet {
       birthTs: birthTs,
       stageStartedTs: stageStartedTs,
       lastActionTs: lastActionTs,
+      lastCleanedTs: lastCleanedTs,
+      lastFoodClaimTs: lastFoodClaimTs,
+      pantry: pantry,
+      careCount: careCount,
+      nameBytes: nameBytes,
       stage: data[o],
       species: data[o + 1],
       rarity: data[o + 2],
@@ -318,6 +373,12 @@ class Pet {
   final int birthTs;
   final int stageStartedTs;
   final int lastActionTs;
+  final int lastCleanedTs;
+  final int lastFoodClaimTs;
+  /// Uneaten VRF food drops: [berry, fish, cake, goldenTonic].
+  final Uint8List pantry;
+  final int careCount;
+  final Uint8List nameBytes;
   final int stage;
   final int species;
   final int rarity;
@@ -330,12 +391,21 @@ class Pet {
   final int bump;
 
   static const stageNames = ['Egg', 'Hatchling', 'Juvenile', 'Adult'];
+  static const foodNames = ['Berry', 'Fish', 'Cake', 'Golden Tonic'];
+  static const foodEmoji = ['🫐', '🐟', '🍰', '✨'];
   static const rarityNames = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary'];
   static const speciesNames = ['Embera', 'Aquari', 'Verdil'];
 
   String get stageName => stageNames[stage.clamp(0, 3)];
   String get rarityName => rarityNames[rarity.clamp(0, 4)];
   String get speciesName => speciesNames[species.clamp(0, 2)];
+
+  /// On-chain name, or empty when unset.
+  String get name {
+    final end = nameBytes.indexOf(0);
+    final slice = end < 0 ? nameBytes : nameBytes.sublist(0, end);
+    return String.fromCharCodes(slice);
+  }
 
   @override
   String toString() =>

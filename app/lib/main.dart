@@ -6,7 +6,7 @@ import 'chain/session_service.dart';
 import 'chain/wallet_service.dart';
 import 'ui/screens/connect_screen.dart';
 import 'ui/screens/hatch_screen.dart';
-import 'ui/screens/home_screen.dart';
+import 'ui/playroom/playroom_screen.dart';
 import 'ui/screens/reveal_screen.dart';
 import 'ui/theme.dart';
 
@@ -64,7 +64,7 @@ class RootGate extends StatelessWidget {
       PetPhase.egg ||
       PetPhase.hatching =>
         const HatchScreen(),
-      PetPhase.alive => const HomeScreen(),
+      PetPhase.alive => const PlayroomScreen(),
       PetPhase.transferredAway => const _GiftedScreen(),
     };
   }

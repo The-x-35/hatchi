@@ -101,23 +101,65 @@ Future<void> main(List<String> args) async {
   );
   print('  🐣 HATCHED → $hatched');
 
-  // ── 4. ER: session-key care actions (gasless taps) ─────────────────────
-  print('\n[4] feed/play/rest via session key → ER…');
-  for (final action in ['feed', 'play', 'rest']) {
-    final sig = await client.signAndSend(
+  // ── 4. ER: session-key care actions (gasless) ──────────────────────────
+  print('\n[4] care actions via session key → ER…');
+  // Eat the starter berry from the on-chain pantry.
+  var sig = await client.signAndSend(
+    client.erRpc,
+    [HatchiProgram.feed(authority: session.publicKey, pet: pet, foodType: 0)],
+    [session],
+    skipPreflight: true,
+  );
+  await client.confirm(client.erRpc, sig);
+  var p = await client.fetchPet(client.erRpc, pet);
+  print('  ✔ feed(berry) → hunger ${p!.hunger} pantry ${p.pantry}');
+
+  for (final action in ['play', 'rest', 'clean']) {
+    sig = await client.signAndSend(
       client.erRpc,
-      [
-        HatchiProgram.petAction(action,
-            authority: session.publicKey, pet: pet)
-      ],
+      [HatchiProgram.petAction(action, authority: session.publicKey, pet: pet)],
       [session],
       skipPreflight: true,
     );
     await client.confirm(client.erRpc, sig);
-    final p = await client.fetchPet(client.erRpc, pet);
+    p = await client.fetchPet(client.erRpc, pet);
     print('  ✔ $action → hunger ${p!.hunger} happiness ${p.happiness} '
-        'energy ${p.energy}');
+        'energy ${p.energy} care ${p.careCount}');
   }
+
+  // Name it on-chain.
+  sig = await client.signAndSend(
+    client.erRpc,
+    [HatchiProgram.setName(authority: session.publicKey, pet: pet, name: 'Blitzy')],
+    [session],
+    skipPreflight: true,
+  );
+  await client.confirm(client.erRpc, sig);
+  print('  ✔ set_name → "${(await client.fetchPet(client.erRpc, pet))!.name}"');
+
+  // ── 4b. VRF food drop: request → oracle callback stocks the pantry ─────
+  print('\n[4b] request_food (VRF drop) → ER…');
+  sig = await client.signAndSend(
+    client.erRpc,
+    [
+      await HatchiProgram.requestRoll(
+        'request_food',
+        payer: session.publicKey,
+        pet: pet,
+        clientSeed: Random().nextInt(256),
+      )
+    ],
+    [session],
+    skipPreflight: true,
+  );
+  await client.confirm(client.erRpc, sig);
+  final stocked = await _waitFor(
+    () async => (await client.fetchPet(client.erRpc, pet))!,
+    (p) => !p.vrfPending,
+    'VRF food callback',
+  );
+  print('  🎁 DROP → pantry ${stocked.pantry} '
+      '(berry/fish/cake/tonic)');
 
   // ── 5. ER: evolve (VRF mutation roll) ───────────────────────────────────
   if (!fast) {

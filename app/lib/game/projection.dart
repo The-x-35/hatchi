@@ -46,9 +46,28 @@ class PetProjection {
       secondsUntilEvolveGate == 0 &&
       careGateMet;
 
+  /// Poop accrues every 2 minutes since the last clean (max 3 on screen).
+  int get poopCount =>
+      ((now - pet.lastCleanedTs) ~/ 120).clamp(0, 3);
+
+  /// Seconds until the next VRF food drop can be claimed (60s cooldown).
+  int get foodClaimCooldown =>
+      (60 - (now - pet.lastFoodClaimTs)).clamp(0, 60);
+
+  bool get canClaimFood => !pet.vrfPending && foodClaimCooldown == 0;
+
+  int get totalPantry => pet.pantry.fold(0, (a, b) => a + b);
+
+  /// Derived health: average of the three stats, dinged by mess.
+  int get health =>
+      ((hunger + happiness + energy) ~/ 3 - poopCount * 5).clamp(0, 100);
+
+  bool get isSick => hunger == 0 || happiness == 0 || energy == 0;
+
   /// Mood drives the creature's expression + animation.
   PetMood get mood {
     if (pet.stage == PetStage.egg) return PetMood.egg;
+    if (isSick) return PetMood.sad;
     if (energy < 25) return PetMood.sleepy;
     if (hunger < 25 || happiness < 25) return PetMood.sad;
     if (happiness > 75 && energy > 50) return PetMood.happy;
