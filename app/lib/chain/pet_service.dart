@@ -47,6 +47,8 @@ class PetService extends ChangeNotifier {
   Pet? pet;
   Ed25519HDPublicKey? petAddress;
   bool isDelegated = false;
+  /// The PDA holds an old-layout account that must be closed + re-minted.
+  bool needsMigration = false;
   bool busy = false;
   String? lastError;
 
@@ -106,6 +108,7 @@ class PetService extends ChangeNotifier {
     petAddress = address;
     pet = found;
     if (found == null) {
+      needsMigration = await chain.petAccountExists(address);
       phase = PetPhase.connectedNoPet;
     } else if (found.owner != owner) {
       phase = PetPhase.transferredAway;
@@ -126,6 +129,18 @@ class PetService extends ChangeNotifier {
         notifyListeners();
         final owner = wallet.publicKey!;
         final address = await HatchiProgram.petPda(owner);
+        if (needsMigration) {
+          // Old-layout account occupies the PDA: settle it to base, close it
+          // (rent refunds to the wallet), then mint fresh.
+          petAddress = address;
+          await _undelegateAndSettle();
+          final closeSig = await _walletSignAndSend(chain.baseRpc, [
+            HatchiProgram.closePet(owner: owner, pet: address),
+          ]);
+          await chain.confirm(chain.baseRpc, closeSig);
+          await Future<void>.delayed(const Duration(seconds: 2));
+          needsMigration = false;
+        }
         final expiryTs = _sessionExpiryTs();
         final keypair = await session.rotate(expiryTs);
         final sig = await _walletSignAndSend(chain.baseRpc, [

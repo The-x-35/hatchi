@@ -275,6 +275,21 @@ class HatchiProgram {
         data: ByteArray(anchorDiscriminator('playdate')),
       );
 
+  /// close_pet() — owner-signed; refunds rent, frees the PDA (used for
+  /// layout migrations and fresh starts).
+  static Instruction closePet({
+    required Ed25519HDPublicKey owner,
+    required Ed25519HDPublicKey pet,
+  }) =>
+      Instruction(
+        programId: programId,
+        accounts: [
+          AccountMeta.writeable(pubKey: owner, isSigner: true),
+          AccountMeta.writeable(pubKey: pet, isSigner: false),
+        ],
+        data: ByteArray(anchorDiscriminator('close_pet')),
+      );
+
   /// transfer_pet(new_owner) — wallet-signed; clears the session key.
   static Instruction transferPet({
     required Ed25519HDPublicKey owner,

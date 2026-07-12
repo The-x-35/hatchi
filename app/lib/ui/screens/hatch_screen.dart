@@ -103,7 +103,9 @@ class _HatchScreenState extends State<HatchScreen>
                         : () => service.createPet().catchError((_) {}),
                     child: Text(service.busy
                         ? 'Creating your egg on-chain…'
-                        : 'Mint my egg 🥚'),
+                        : service.needsMigration
+                            ? 'Upgrade my old egg 🥚 (close + re-mint)'
+                            : 'Mint my egg 🥚'),
                   ),
                 ),
               ] else if (hatching) ...[

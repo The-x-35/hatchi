@@ -77,7 +77,26 @@ class HatchiChainClient {
     if (value == null) return null;
     final data = value.data;
     if (data is! BinaryAccountData) return null;
-    return Pet.fromAccountData(Uint8List.fromList(data.data));
+    try {
+      return Pet.fromAccountData(Uint8List.fromList(data.data));
+    } catch (_) {
+      // Older account layout — undecodable under the current schema.
+      return null;
+    }
+  }
+
+  /// True when the account exists on either layer (regardless of layout).
+  Future<bool> petAccountExists(Ed25519HDPublicKey address) async {
+    for (final rpc in [baseRpc, erRpc]) {
+      try {
+        final info = await rpc.getAccountInfo(address.toBase58(),
+            commitment: Commitment.confirmed, encoding: Encoding.base64);
+        if (info.value != null) return true;
+      } on Exception {
+        // try next
+      }
+    }
+    return false;
   }
 
   /// Base-layer owner of an account (delegated accounts are owned by the

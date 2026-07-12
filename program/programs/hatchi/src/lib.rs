@@ -555,6 +555,34 @@ pub mod hatchi {
         Ok(())
     }
 
+    /// Close a pet account and refund its rent to the owner. Exists for
+    /// layout migrations (old-version accounts can't deserialize) and for
+    /// players who want a truly fresh start. Owner check reads the stored
+    /// owner bytes directly so it works on ANY historical layout.
+    pub fn close_pet(ctx: Context<ClosePet>) -> Result<()> {
+        let pet_info = &ctx.accounts.pet;
+        {
+            let data = pet_info.try_borrow_data()?;
+            require!(data.len() >= 40, HatchiError::NotPetOwner);
+            let stored_owner = Pubkey::try_from(&data[8..40])
+                .map_err(|_| error!(HatchiError::NotPetOwner))?;
+            require_keys_eq!(
+                stored_owner,
+                ctx.accounts.owner.key(),
+                HatchiError::NotPetOwner
+            );
+        }
+        let lamports = pet_info.lamports();
+        **pet_info.try_borrow_mut_lamports()? = 0;
+        **ctx
+            .accounts
+            .owner
+            .to_account_info()
+            .try_borrow_mut_lamports()? += lamports;
+        pet_info.try_borrow_mut_data()?.fill(0);
+        Ok(())
+    }
+
     /// Commit current ER state to base layer without undelegating.
     pub fn commit_pet(ctx: Context<CommitPet>) -> Result<()> {
         MagicIntentBundleBuilder::new(
@@ -666,6 +694,16 @@ pub struct RequestRoll<'info> {
 pub struct VrfCallback<'info> {
     #[account(mut)]
     pub pet: Account<'info, Pet>,
+}
+
+#[derive(Accounts)]
+pub struct ClosePet<'info> {
+    #[account(mut)]
+    pub owner: Signer<'info>,
+    /// CHECK: PDA validated by seeds; owner validated against stored bytes
+    /// (works across account-layout versions).
+    #[account(mut, seeds = [PET_SEED, owner.key().as_ref()], bump)]
+    pub pet: AccountInfo<'info>,
 }
 
 /// Crank-invoked: no signer — tick logic is deterministic and harmless.
