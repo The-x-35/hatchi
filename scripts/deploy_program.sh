@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build + deploy/upgrade the hatchi program on devnet and refresh the IDL.
-# Uses ~/.config/solana/id.json (the dedicated deploy wallet — do NOT use
-# rugrace.json, another process drains it).
+# Uses ~/.config/solana/id.json as the upgrade authority; a fresh upgrade
+# needs ~2.5 SOL of transient buffer rent (refunded on success).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; source .env; set +a
