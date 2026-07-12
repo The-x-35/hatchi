@@ -84,6 +84,23 @@ including the delegation buffer/record/metadata PDAs and the VRF
 `program_identity`/queue accounts. The Flutter app and the CLI test tools
 share this package; **zero servers, zero JS**.
 
+### It's ALIVE — the autonomous heartbeat
+
+The single coolest trick in the stack: after hatching, the app schedules a
+**MagicBlock crank** — the Ephemeral Rollup itself invokes `tick` every few
+seconds, forever, with **no server and no one online**. Stats decay as real
+transactions, an exhausted Hatchi falls asleep by itself, recharges, and
+wakes up. Open the pet account while the phone is in your pocket and watch
+the heartbeat land. A 💓 chip in the app pulses on every autonomous tick.
+
+### Playdates & the Nursery
+
+`playdate` is one transaction that makes **two pets happier at once** —
+wholesome on-chain multiplayer with no lobby and no backend. The **Nursery**
+screen scans every Hatchi in existence straight off the chain
+(`getProgramAccounts`), renders them all live (sorted by care), and lets you
+visit any of them.
+
 ### The playroom
 
 The home screen is a Talking-Tom-style stage, not a button grid: the

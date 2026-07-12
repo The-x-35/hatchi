@@ -21,6 +21,12 @@ use anchor_lang::prelude::*;
 use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral, vrf, vrf_callback};
 use ephemeral_rollups_sdk::cpi::DelegateConfig;
 use ephemeral_rollups_sdk::ephem::MagicIntentBundleBuilder;
+use anchor_lang::solana_program::{
+    instruction::{AccountMeta as SolAccountMeta, Instruction as SolInstruction},
+    program::invoke,
+};
+use ephemeral_rollups_sdk::consts::MAGIC_PROGRAM_ID;
+use magicblock_magic_program_api::{args::ScheduleTaskArgs, instruction::MagicBlockInstruction};
 use ephemeral_rollups_sdk::vrf::{
     self as vrf_sdk,
     instructions::{create_request_scoped_randomness_ix, RequestRandomnessParams},
@@ -67,6 +73,12 @@ pub const PANTRY_MAX_PER_TYPE: u8 = 9;
 // Poop accrues every 2 minutes since last clean (capped in the client art).
 pub const CLEAN_HAPPINESS_GAIN: u8 = 10;
 
+// Autonomous life: while asleep the pet recharges this much per tick and
+// wakes at the threshold. Ticks come from an ER crank — no servers.
+pub const SLEEP_REGEN_PER_TICK: u8 = 6;
+pub const WAKE_ENERGY: u8 = 60;
+pub const PLAYDATE_HAPPINESS: u8 = 15;
+
 #[ephemeral]
 #[program]
 pub mod hatchi {
@@ -89,6 +101,7 @@ pub mod hatchi {
         pet.pantry = [1, 0, 0, 0]; // one starter berry
         pet.care_count = 0;
         pet.name = [0; 16];
+        pet.asleep = false;
         pet.stage = STAGE_EGG;
         pet.species = 0;
         pet.rarity = 0;
@@ -170,6 +183,7 @@ pub mod hatchi {
             }
         }
         pet.care_count = pet.care_count.saturating_add(1);
+        pet.asleep = false;
         pet.last_action_ts = now;
         Ok(())
     }
@@ -336,6 +350,7 @@ pub mod hatchi {
         pet.pantry = [1, 0, 0, 0]; // one starter berry
         pet.care_count = 0;
         pet.name = [0; 16];
+        pet.asleep = false;
         pet.hunger = 80;
         pet.happiness = 80;
         pet.energy = 80;
@@ -414,6 +429,7 @@ pub mod hatchi {
         pet.pantry = [1, 0, 0, 0]; // one starter berry
         pet.care_count = 0;
         pet.name = [0; 16];
+        pet.asleep = false;
         pet.vrf_pending = false;
         emit!(EvolveEvent {
             pet: pet.key(),
@@ -435,6 +451,107 @@ pub mod hatchi {
         pet.session_key = Pubkey::default();
         pet.session_expiry = 0;
         pet.last_action_ts = Clock::get()?.unix_timestamp;
+        Ok(())
+    }
+
+    /// The heartbeat: called autonomously by an ER crank (no signer — the
+    /// logic is fully deterministic). Materializes decay on-chain and runs
+    /// the sleep cycle: an exhausted Hatchi curls up by itself, recharges,
+    /// and wakes — real transactions while nobody is watching.
+    pub fn tick(ctx: Context<PetTick>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let pet = &mut ctx.accounts.pet;
+        if pet.stage == STAGE_EGG {
+            return Ok(());
+        }
+        if pet.asleep {
+            pet.energy = clamp_add(pet.energy, SLEEP_REGEN_PER_TICK);
+            // Hunger still ticks down (half rate) while sleeping.
+            let elapsed_min =
+                (now.saturating_sub(pet.last_action_ts).max(0) as u64) / 60;
+            pet.hunger = pet
+                .hunger
+                .saturating_sub(((elapsed_min * DECAY_HUNGER_PER_MIN) / 2).min(255) as u8);
+            if pet.energy >= WAKE_ENERGY {
+                pet.asleep = false;
+            }
+        } else {
+            pet.apply_decay(now);
+            if pet.energy == 0 {
+                pet.asleep = true;
+            }
+        }
+        pet.last_action_ts = now;
+        Ok(())
+    }
+
+    /// Schedule the autonomous heartbeat: an ER crank that invokes `tick`
+    /// every `interval_ms` for `iterations` runs. Owner- or session-signed.
+    pub fn schedule_lifecycle(
+        ctx: Context<ScheduleLifecycle>,
+        task_id: u64,
+        interval_ms: u64,
+        iterations: u64,
+    ) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        ctx.accounts
+            .pet
+            .assert_authority(&ctx.accounts.payer.key(), now)?;
+        let tick_ix = SolInstruction {
+            program_id: crate::ID,
+            accounts: vec![SolAccountMeta::new(ctx.accounts.pet.key(), false)],
+            data: anchor_lang::InstructionData::data(&crate::instruction::Tick {}),
+        };
+        let ix_data = bincode::serialize(&MagicBlockInstruction::ScheduleTask(
+            ScheduleTaskArgs {
+                task_id: task_id as i64,
+                execution_interval_millis: interval_ms as i64,
+                iterations: iterations as i64,
+                instructions: vec![tick_ix],
+            },
+        ))
+        .map_err(|_| error!(HatchiError::CrankEncoding))?;
+        let schedule_ix = SolInstruction::new_with_bytes(
+            MAGIC_PROGRAM_ID,
+            &ix_data,
+            vec![
+                SolAccountMeta::new(ctx.accounts.payer.key(), true),
+                SolAccountMeta::new(ctx.accounts.pet.key(), false),
+            ],
+        );
+        invoke(
+            &schedule_ix,
+            &[
+                ctx.accounts.payer.to_account_info(),
+                ctx.accounts.pet.to_account_info(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Playdate: your Hatchi visits a friend's — BOTH gain happiness in one
+    /// transaction. Wholesome on-chain multiplayer; no servers, no lobby.
+    pub fn playdate(ctx: Context<Playdate>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let pet = &mut ctx.accounts.pet;
+        pet.assert_authority(&ctx.accounts.authority.key(), now)?;
+        pet.require_hatched()?;
+        pet.apply_decay(now);
+        pet.happiness = clamp_add(pet.happiness, PLAYDATE_HAPPINESS);
+        pet.energy = pet.energy.saturating_sub(5);
+        pet.care_count = pet.care_count.saturating_add(1);
+        pet.asleep = false;
+        pet.last_action_ts = now;
+
+        let friend = &mut ctx.accounts.friend_pet;
+        friend.require_hatched()?;
+        friend.apply_decay(now);
+        friend.happiness = clamp_add(friend.happiness, PLAYDATE_HAPPINESS);
+        friend.last_action_ts = now;
+        emit!(PlaydateEvent {
+            pet: pet.key(),
+            friend: friend.key(),
+        });
         Ok(())
     }
 
@@ -551,6 +668,33 @@ pub struct VrfCallback<'info> {
     pub pet: Account<'info, Pet>,
 }
 
+/// Crank-invoked: no signer — tick logic is deterministic and harmless.
+#[derive(Accounts)]
+pub struct PetTick<'info> {
+    #[account(mut)]
+    pub pet: Account<'info, Pet>,
+}
+
+#[derive(Accounts)]
+pub struct ScheduleLifecycle<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(mut)]
+    pub pet: Account<'info, Pet>,
+    /// CHECK: MagicBlock magic program (validated by address)
+    #[account(address = MAGIC_PROGRAM_ID)]
+    pub magic_program: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct Playdate<'info> {
+    pub authority: Signer<'info>,
+    #[account(mut)]
+    pub pet: Account<'info, Pet>,
+    #[account(mut, constraint = friend_pet.key() != pet.key() @ HatchiError::PlaydateWithSelf)]
+    pub friend_pet: Account<'info, Pet>,
+}
+
 #[commit]
 #[derive(Accounts)]
 pub struct CommitPet<'info> {
@@ -581,6 +725,8 @@ pub struct Pet {
     pub care_count: u16,
     /// UTF-8, zero-padded — set by the owner.
     pub name: [u8; 16],
+    /// Autonomous sleep state, driven by the crank ticks.
+    pub asleep: bool,
     pub stage: u8,
     pub species: u8,
     pub rarity: u8,
@@ -650,6 +796,12 @@ pub struct FoodDropEvent {
 }
 
 #[event]
+pub struct PlaydateEvent {
+    pub pet: Pubkey,
+    pub friend: Pubkey,
+}
+
+#[event]
 pub struct EvolveEvent {
     pub pet: Pubkey,
     pub owner: Pubkey,
@@ -689,4 +841,8 @@ pub enum HatchiError {
     PantryEmpty,
     #[msg("Food drop cooldown is still running")]
     FoodClaimCooldown,
+    #[msg("Failed to encode the crank schedule")]
+    CrankEncoding,
+    #[msg("A Hatchi can't playdate itself")]
+    PlaydateWithSelf,
 }

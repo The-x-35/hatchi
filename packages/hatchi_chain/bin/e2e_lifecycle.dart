@@ -161,6 +161,97 @@ Future<void> main(List<String> args) async {
   print('  🎁 DROP → pantry ${stocked.pantry} '
       '(berry/fish/cake/tonic)');
 
+  // ── 4c. autonomous heartbeat: schedule the crank, then watch the pet
+  //        live on its own (last_action_ts advances with NO client txs) ───
+  print('\n[4c] schedule_lifecycle (ER crank, 2s × 5)…');
+  final taskId = pet.bytes
+      .sublist(0, 6)
+      .fold<int>(0, (acc, b) => (acc << 8) | b); // unique-ish per pet
+  sig = await client.signAndSend(
+    client.erRpc,
+    [
+      HatchiProgram.scheduleLifecycle(
+        payer: session.publicKey,
+        pet: pet,
+        taskId: taskId,
+        intervalMs: 2000,
+        iterations: 5,
+      )
+    ],
+    [session],
+    skipPreflight: true,
+  );
+  await client.confirm(client.erRpc, sig);
+  print('  ✔ crank scheduled: $sig');
+  final tsBefore = (await client.fetchPet(client.erRpc, pet))!.lastActionTs;
+  await Future<void>.delayed(const Duration(seconds: 7));
+  final tsAfter = (await client.fetchPet(client.erRpc, pet))!.lastActionTs;
+  if (tsAfter > tsBefore) {
+    print('  💓 HEARTBEAT — pet ticked on its own '
+        '(last_action_ts $tsBefore → $tsAfter, zero client txs)');
+  } else {
+    print('  ❌ no autonomous tick observed');
+    exit(1);
+  }
+
+  // ── 4d. playdate: a second Hatchi, then both gain happiness in one tx ──
+  print('\n[4d] playdate — spinning up a friend…');
+  final owner2 = await Ed25519HDKeyPair.random();
+  final session2 = await Ed25519HDKeyPair.random();
+  final pet2 = await HatchiProgram.petPda(owner2.publicKey);
+  sig = await client.signAndSend(
+    client.baseRpc,
+    [
+      await HatchiProgram.initializePet(
+          payer: payer.publicKey, owner: owner2.publicKey),
+      HatchiProgram.createSession(
+        owner: owner2.publicKey,
+        pet: pet2,
+        sessionKey: session2.publicKey,
+        expiryTs: expiry,
+      ),
+      await HatchiProgram.delegatePet(
+        payer: payer.publicKey,
+        owner: owner2.publicKey,
+        validator: Ed25519HDPublicKey.fromBase58(endpoints.erValidator),
+      ),
+    ],
+    [payer, owner2],
+  );
+  await client.confirm(client.baseRpc, sig);
+  await Future<void>.delayed(const Duration(seconds: 3));
+  sig = await client.signAndSend(
+    client.erRpc,
+    [
+      await HatchiProgram.requestRoll('request_hatch',
+          payer: session2.publicKey, pet: pet2, clientSeed: Random().nextInt(256))
+    ],
+    [session2],
+    skipPreflight: true,
+  );
+  await client.confirm(client.erRpc, sig);
+  await _waitFor(
+    () async => (await client.fetchPet(client.erRpc, pet2))!,
+    (p) => p.stage == PetStage.hatchling,
+    'friend hatch',
+  );
+  final happyBeforeA = (await client.fetchPet(client.erRpc, pet))!.happiness;
+  final happyBeforeB = (await client.fetchPet(client.erRpc, pet2))!.happiness;
+  sig = await client.signAndSend(
+    client.erRpc,
+    [
+      HatchiProgram.playdate(
+          authority: session.publicKey, pet: pet, friendPet: pet2)
+    ],
+    [session],
+    skipPreflight: true,
+  );
+  await client.confirm(client.erRpc, sig);
+  final happyAfterA = (await client.fetchPet(client.erRpc, pet))!.happiness;
+  final happyAfterB = (await client.fetchPet(client.erRpc, pet2))!.happiness;
+  print('  🤝 PLAYDATE — happiness A $happyBeforeA→$happyAfterA, '
+      'B $happyBeforeB→$happyAfterB (one tx, both pets)');
+
   // ── 5. ER: evolve (VRF mutation roll) ───────────────────────────────────
   if (!fast) {
     print('\n[5] waiting out the 90s evolution gate…');

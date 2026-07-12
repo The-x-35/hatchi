@@ -91,6 +91,31 @@ class HatchiChainClient {
     return info.value?.owner;
   }
 
+  /// Every pet in the world (for the Nursery). Decodes leniently — skips
+  /// accounts that don't parse (e.g. after layout upgrades).
+  Future<List<(Ed25519HDPublicKey, Pet)>> listAllPets(RpcClient rpc,
+      {int limit = 40}) async {
+    final accounts = await rpc.getProgramAccounts(
+      KnownPrograms.hatchi,
+      encoding: Encoding.base64,
+    );
+    final pets = <(Ed25519HDPublicKey, Pet)>[];
+    for (final acc in accounts) {
+      if (pets.length >= limit) break;
+      final data = acc.account.data;
+      if (data is! BinaryAccountData) continue;
+      try {
+        pets.add((
+          Ed25519HDPublicKey.fromBase58(acc.pubkey),
+          Pet.fromAccountData(Uint8List.fromList(data.data)),
+        ));
+      } catch (_) {
+        // old-layout account — skip
+      }
+    }
+    return pets;
+  }
+
   /// MagicBlock router getDelegationStatus — tells whether an account is
   /// delegated and which ER validator (fqdn) hosts it.
   Future<Map<String, dynamic>> delegationStatus(

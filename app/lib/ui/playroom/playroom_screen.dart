@@ -12,6 +12,7 @@ import '../../game/projection.dart';
 import '../creature/creature_widget.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'nursery_screen.dart';
 import '../screens/details_screen.dart';
 import '../screens/trade_screen.dart';
 
@@ -46,6 +47,9 @@ class _PlayroomScreenState extends State<PlayroomScreen>
   Ticker? _ballTicker;
 
   // Transient UI state.
+  String? _speech;
+  Timer? _speechTimer;
+  Timer? _moodChatter;
   bool _lightsOut = false;
   int? _droppedFood; // VRF drop reveal
   bool _dropFalling = false;
@@ -58,6 +62,19 @@ class _PlayroomScreenState extends State<PlayroomScreen>
     super.initState();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
+    });
+    _moodChatter = Timer.periodic(const Duration(seconds: 24), (_) {
+      final service = context.read<PetService>();
+      final pet = service.pet;
+      if (pet == null || _speech != null) return;
+      final proj = PetProjection(pet);
+      final lines = switch (proj.mood) {
+        PetMood.happy => ['best day ever!!', 'wheee~', 'luv u 💜'],
+        PetMood.sad => ['...hungy', 'pls no forget me', '*sniff*'],
+        PetMood.sleepy => ['so sleepy…', 'zzz…', '5 more min…'],
+        _ => ['hi!', 'watcha doing?', '*boop*', 'chain go brrr'],
+      };
+      _say(lines[Random().nextInt(lines.length)]);
     });
     _accel = accelerometerEventStream().listen((e) {
       // Map gravity vector to tilt; low-pass to keep it silky.
@@ -75,9 +92,19 @@ class _PlayroomScreenState extends State<PlayroomScreen>
     });
   }
 
+  void _say(String line) {
+    _speechTimer?.cancel();
+    setState(() => _speech = line);
+    _speechTimer = Timer(const Duration(milliseconds: 2600), () {
+      if (mounted) setState(() => _speech = null);
+    });
+  }
+
   @override
   void dispose() {
     _ticker?.cancel();
+    _speechTimer?.cancel();
+    _moodChatter?.cancel();
     _accel?.cancel();
     _ballTicker?.dispose();
     _reaction.dispose();
@@ -94,12 +121,14 @@ class _PlayroomScreenState extends State<PlayroomScreen>
   void _feed(PetService service, int foodType) {
     HapticFeedback.mediumImpact();
     _reaction.value = CreatureReaction.chomp;
+    _say(const ['nom nom!!', 'yummy~', 'MORE.', 'chomp chomp'][foodType]);
     unawaited(service.feedFood(foodType).catchError((_) {}));
   }
 
   void _playFetch(PetService service) {
     HapticFeedback.lightImpact();
     _reaction.value = CreatureReaction.wiggle;
+    _say(['got it!!', 'again again!', 'zoomies!'][Random().nextInt(3)]);
     unawaited(service.act('play').catchError((_) {}));
   }
 
@@ -109,6 +138,7 @@ class _PlayroomScreenState extends State<PlayroomScreen>
     Timer(const Duration(milliseconds: 700), () {
       if (mounted) setState(() => _poofs.remove(at));
     });
+    _say('much better!');
     unawaited(service.cleanPoop().catchError((_) {}));
   }
 
@@ -184,6 +214,7 @@ class _PlayroomScreenState extends State<PlayroomScreen>
     final service = context.watch<PetService>();
     final pet = service.pet!;
     final proj = PetProjection(pet);
+    final asleep = _lightsOut || pet.asleep;
     final name = pet.name.isEmpty ? pet.speciesName : pet.name;
 
     return Scaffold(
@@ -269,7 +300,7 @@ class _PlayroomScreenState extends State<PlayroomScreen>
                                       scale: hover ? 1.06 : 1.0,
                                       child: CreatureView(
                                         pet: pet,
-                                        mood: _lightsOut
+                                        mood: asleep
                                             ? PetMood.sleepy
                                             : proj.mood,
                                         reaction: _reaction,
@@ -294,6 +325,11 @@ class _PlayroomScreenState extends State<PlayroomScreen>
                               child: const _Ball(),
                             ),
                           ),
+                          if (_speech != null)
+                            Positioned(
+                              top: 6,
+                              child: _SpeechBubble(text: _speech!),
+                            ),
                           // Falling VRF drop / reveal.
                           if (_dropFalling) const _FallingDrop(),
                           if (_droppedFood != null)
@@ -476,6 +512,12 @@ class _TopBar extends StatelessWidget {
                 ]),
               ),
             ),
+            IconButton(
+              tooltip: 'The Nursery — every Hatchi on-chain',
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const NurseryScreen())),
+              icon: const Text('🏡', style: TextStyle(fontSize: 18)),
+            ),
             const GaslessBadge(),
             PopupMenuButton<String>(
               onSelected: (v) async {
@@ -526,9 +568,11 @@ class _TopBar extends StatelessWidget {
           Column(children: [
             RarityChip(rarity: pet.rarity, name: pet.rarityName),
             const SizedBox(height: 4),
-            Text('${pet.stageName} · care ×${pet.careCount}',
+            Text('${pet.stageName} · ${_careTitle(pet.careCount)}',
                 style:
                     const TextStyle(fontSize: 10, color: HatchiTheme.textDim)),
+            const SizedBox(height: 4),
+            _HeartbeatChip(lastActionTs: pet.lastActionTs),
           ]),
         ]),
       ]),
@@ -809,6 +853,78 @@ class _DropReveal extends StatelessWidget {
                 style: TextStyle(fontSize: 10, color: HatchiTheme.textDim)),
           ]),
         ]),
+      ),
+    );
+  }
+}
+
+
+String _careTitle(int care) {
+  const titles = ['Newbie', 'Buddy', 'Caretaker', 'Guardian', 'Legend'];
+  final level = (care ~/ 8).clamp(0, titles.length - 1);
+  return '${titles[level]} Lv${level + 1}';
+}
+
+/// Pulses while the autonomous on-chain heartbeat is landing ticks.
+class _HeartbeatChip extends StatelessWidget {
+  const _HeartbeatChip({required this.lastActionTs});
+  final int lastActionTs;
+
+  @override
+  Widget build(BuildContext context) {
+    final age =
+        DateTime.now().millisecondsSinceEpoch ~/ 1000 - lastActionTs;
+    final alive = age < 15;
+    return Tooltip(
+      message: alive
+          ? 'Heartbeat: an ER crank ticks this pet on-chain by itself'
+          : 'Heartbeat idle',
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        TweenAnimationBuilder<double>(
+          key: ValueKey(lastActionTs),
+          tween: Tween(begin: 1.35, end: 1.0),
+          duration: const Duration(milliseconds: 700),
+          curve: Curves.elasticOut,
+          builder: (context, v, child) =>
+              Transform.scale(scale: alive ? v : 1, child: child),
+          child: Text('💓',
+              style: TextStyle(fontSize: alive ? 13 : 11)),
+        ),
+        const SizedBox(width: 3),
+        Text(alive ? 'alive on-chain' : '${age}s ago',
+            style: const TextStyle(
+                fontSize: 9, color: HatchiTheme.textDim)),
+      ]),
+    );
+  }
+}
+
+class _SpeechBubble extends StatelessWidget {
+  const _SpeechBubble({required this.text});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutBack,
+      builder: (context, v, child) =>
+          Transform.scale(scale: v, child: child),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: const [
+            BoxShadow(color: Colors.black26, blurRadius: 8, offset: Offset(0, 3))
+          ],
+        ),
+        child: Text(text,
+            style: const TextStyle(
+                color: Color(0xFF2B2333),
+                fontWeight: FontWeight.w800,
+                fontSize: 14)),
       ),
     );
   }

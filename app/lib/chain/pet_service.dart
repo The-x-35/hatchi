@@ -56,6 +56,9 @@ class PetService extends ChangeNotifier {
   String? hatchSig;
   String? evolveSig;
 
+  /// Whether we've scheduled the autonomous heartbeat this app session.
+  bool _heartbeatScheduled = false;
+
   /// Set when a reveal moment is pending; UI acks after the celebration.
   bool showHatchReveal = false;
   bool showEvolveReveal = false;
@@ -110,6 +113,7 @@ class PetService extends ChangeNotifier {
       phase = found.vrfPending ? PetPhase.hatching : PetPhase.egg;
     } else {
       phase = PetPhase.alive;
+      unawaited(ensureHeartbeat());
     }
     _startPolling();
     notifyListeners();
@@ -170,6 +174,7 @@ class PetService extends ChangeNotifier {
             timeout: const Duration(seconds: 45));
         phase = PetPhase.alive;
         showHatchReveal = true;
+        unawaited(ensureHeartbeat());
       });
 
   /// Instant, gasless, no wallet prompt: signed by the session key.
@@ -307,6 +312,61 @@ class PetService extends ChangeNotifier {
         lastErSig = sig;
         await _refresh();
       });
+
+  /// Register the autonomous on-chain heartbeat: an ER crank ticks the pet
+  /// every 5s for an hour (re-armed whenever the app opens). The pet decays,
+  /// falls asleep, and wakes — with real transactions, no one online.
+  Future<void> ensureHeartbeat() async {
+    if (_heartbeatScheduled || pet == null || pet!.stage == PetStage.egg) {
+      return;
+    }
+    _heartbeatScheduled = true;
+    try {
+      final keypair = await _ensureSession();
+      final sig = await chain.signAndSend(
+        chain.erRpc,
+        [
+          HatchiProgram.scheduleLifecycle(
+            payer: keypair.publicKey,
+            pet: petAddress!,
+            taskId: DateTime.now().millisecondsSinceEpoch & 0x7FFFFFFFFFFF,
+            intervalMs: 5000,
+            iterations: 720,
+          ),
+        ],
+        [keypair],
+        skipPreflight: true,
+      );
+      await chain.confirm(chain.erRpc, sig);
+      debugPrint('hatchi: heartbeat crank armed ($sig)');
+    } catch (e) {
+      _heartbeatScheduled = false;
+      debugPrint('hatchi: heartbeat scheduling failed: $e');
+    }
+  }
+
+  /// Visit a friend: one transaction, both pets gain happiness.
+  Future<void> playdate(Ed25519HDPublicKey friendPet) => _guard(() async {
+        final keypair = await _ensureSession();
+        final sig = await chain.signAndSend(
+          chain.erRpc,
+          [
+            HatchiProgram.playdate(
+                authority: keypair.publicKey,
+                pet: petAddress!,
+                friendPet: friendPet),
+          ],
+          [keypair],
+          skipPreflight: true,
+        );
+        await chain.confirm(chain.erRpc, sig);
+        lastErSig = sig;
+        await _refresh();
+      });
+
+  /// Everyone's Hatchis, straight off the chain (for the Nursery).
+  Future<List<(Ed25519HDPublicKey, Pet)>> fetchNursery() =>
+      chain.listAllPets(chain.erRpc);
 
   Future<void> commitPet() => _sessionIntent('commit_pet');
   Future<void> undelegatePet() => _sessionIntent('undelegate_pet');

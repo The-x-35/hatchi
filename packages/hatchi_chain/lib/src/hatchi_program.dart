@@ -235,6 +235,46 @@ class HatchiProgram {
     );
   }
 
+  /// schedule_lifecycle(task_id, interval_ms, iterations) — registers the
+  /// autonomous heartbeat crank on the ER. Session-signed.
+  static Instruction scheduleLifecycle({
+    required Ed25519HDPublicKey payer,
+    required Ed25519HDPublicKey pet,
+    required int taskId,
+    required int intervalMs,
+    required int iterations,
+  }) =>
+      Instruction(
+        programId: programId,
+        accounts: [
+          AccountMeta.writeable(pubKey: payer, isSigner: true),
+          AccountMeta.writeable(pubKey: pet, isSigner: false),
+          AccountMeta.readonly(pubKey: magicProgram, isSigner: false),
+        ],
+        data: ByteArray([
+          ...anchorDiscriminator('schedule_lifecycle'),
+          ..._u64le(taskId),
+          ..._u64le(intervalMs),
+          ..._u64le(iterations),
+        ]),
+      );
+
+  /// playdate(friend_pet) — both pets gain happiness in one transaction.
+  static Instruction playdate({
+    required Ed25519HDPublicKey authority,
+    required Ed25519HDPublicKey pet,
+    required Ed25519HDPublicKey friendPet,
+  }) =>
+      Instruction(
+        programId: programId,
+        accounts: [
+          AccountMeta.readonly(pubKey: authority, isSigner: true),
+          AccountMeta.writeable(pubKey: pet, isSigner: false),
+          AccountMeta.writeable(pubKey: friendPet, isSigner: false),
+        ],
+        data: ByteArray(anchorDiscriminator('playdate')),
+      );
+
   /// transfer_pet(new_owner) — wallet-signed; clears the session key.
   static Instruction transferPet({
     required Ed25519HDPublicKey owner,
@@ -272,6 +312,11 @@ class HatchiProgram {
     );
   }
 
+  static List<int> _u64le(int v) {
+    final b = ByteData(8)..setUint64(0, v, Endian.little);
+    return b.buffer.asUint8List();
+  }
+
   static List<int> _i64le(int v) {
     final b = ByteData(8)..setInt64(0, v, Endian.little);
     return b.buffer.asUint8List();
@@ -301,6 +346,7 @@ class Pet {
     required this.pantry,
     required this.careCount,
     required this.nameBytes,
+    required this.asleep,
     required this.stage,
     required this.species,
     required this.rarity,
@@ -340,6 +386,8 @@ class Pet {
     o += 2;
     final nameBytes = data.sublist(o, o + 16);
     o += 16;
+    final asleep = data[o] != 0;
+    o += 1;
     return Pet(
       owner: owner,
       sessionKey: sessionKey,
@@ -353,6 +401,7 @@ class Pet {
       pantry: pantry,
       careCount: careCount,
       nameBytes: nameBytes,
+      asleep: asleep,
       stage: data[o],
       species: data[o + 1],
       rarity: data[o + 2],
@@ -379,6 +428,8 @@ class Pet {
   final Uint8List pantry;
   final int careCount;
   final Uint8List nameBytes;
+  /// Autonomous sleep state, driven by the on-chain crank heartbeat.
+  final bool asleep;
   final int stage;
   final int species;
   final int rarity;
