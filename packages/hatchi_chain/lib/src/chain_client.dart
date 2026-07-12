@@ -92,7 +92,7 @@ class HatchiChainClient {
         final info = await rpc.getAccountInfo(address.toBase58(),
             commitment: Commitment.confirmed, encoding: Encoding.base64);
         if (info.value != null) return true;
-      } on Exception {
+      } catch (_) {
         // try next
       }
     }

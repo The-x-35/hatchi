@@ -109,6 +109,8 @@ class PetService extends ChangeNotifier {
     pet = found;
     if (found == null) {
       needsMigration = await chain.petAccountExists(address);
+      debugPrint('hatchi: locate wallet=${owner.toBase58()} pet=$address '
+          'decodable=false accountExists=$needsMigration');
       phase = PetPhase.connectedNoPet;
     } else if (found.owner != owner) {
       phase = PetPhase.transferredAway;
@@ -129,10 +131,14 @@ class PetService extends ChangeNotifier {
         notifyListeners();
         final owner = wallet.publicKey!;
         final address = await HatchiProgram.petPda(owner);
-        if (needsMigration) {
-          // Old-layout account occupies the PDA: settle it to base, close it
-          // (rent refunds to the wallet), then mint fresh.
-          petAddress = address;
+        // Live ground-truth check (never trust cached flags): if ANY account
+        // occupies the PDA and we couldn't decode a pet from it, it's an
+        // old-layout account — settle it to base, close it (rent refunds to
+        // the wallet), then mint fresh.
+        petAddress = address;
+        final squatter = await chain.petAccountExists(address);
+        if (squatter && pet == null) {
+          debugPrint('hatchi: migrating old-layout account at $address');
           await _undelegateAndSettle();
           final closeSig = await _walletSignAndSend(chain.baseRpc, [
             HatchiProgram.closePet(owner: owner, pet: address),
@@ -140,6 +146,7 @@ class PetService extends ChangeNotifier {
           await chain.confirm(chain.baseRpc, closeSig);
           await Future<void>.delayed(const Duration(seconds: 2));
           needsMigration = false;
+          debugPrint('hatchi: old account closed, minting fresh');
         }
         final expiryTs = _sessionExpiryTs();
         final keypair = await session.rotate(expiryTs);
@@ -524,7 +531,7 @@ class PetService extends ChangeNotifier {
     final rpc = isDelegated ? chain.erRpc : chain.baseRpc;
     try {
       return await chain.fetchPet(rpc, address);
-    } on Exception {
+    } catch (_) {
       return null;
     }
   }
@@ -553,8 +560,8 @@ class PetService extends ChangeNotifier {
             );
           }
         }
-      } on Exception {
-        // Try the next source.
+      } catch (_) {
+        // Undecodable/old-layout account or RPC hiccup — try the next source.
       }
     }
     return null;
